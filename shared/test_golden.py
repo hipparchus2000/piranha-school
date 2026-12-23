@@ -65,5 +65,67 @@ class TestCycles(unittest.TestCase):
                              golden.act_code(1, 8 + i))
 
 
+class TestDescriptorMask(unittest.TestCase):
+    def test_legacy_encoding_unchanged(self):
+        # mask < 256: byte-identical to pre-widening layout
+        d = golden.encode_desc(3, 0x0F, 4, 0, 0, 3, 0, 2, 1, 0)
+        self.assertEqual(d, 3 | (0x0F << 8) | (4 << 16) | (3 << 160)
+                         | (2 << 176) | (1 << 184))
+        self.assertEqual(golden.decode_mask(d), 0x0F)
+
+    def test_wide_mask_roundtrip_boundaries(self):
+        for mask in (0, 1, 0xFF, 0x100, 0xFFFF, 0x10000,
+                     0x80000001, 0xFFFFFFFF):
+            d = golden.encode_desc(3, mask, 4)
+            self.assertEqual(golden.decode_mask(d), mask)
+            self.assertEqual(bool((d >> 184) & 0x20), mask > 0xFF)
+        rng = random.Random(7)
+        for _ in range(3):
+            mask = rng.randrange(1 << 32)
+            self.assertEqual(
+                golden.decode_mask(golden.encode_desc(1, mask)), mask)
+        for bad in (-2, -1, 1 << 32, (1 << 32) + 1):
+            with self.assertRaises(ValueError):
+                golden.encode_desc(3, bad)
+        with self.assertRaises(ValueError):
+            golden.encode_desc(3, 0x100, flags=0x20)  # owned bit
+        # reserved wide bits fault on decode
+        d = golden.encode_desc(3, 0x100) | (1 << 152)
+        with self.assertRaises(ValueError):
+            golden.decode_mask(d)
+
+
+class TestLayerSequence(unittest.TestCase):
+    def test_order_and_count(self):
+        seq = golden.layer_sequence(ntile=4, k_chunks=4, batch=1,
+                                    position=3)
+        self.assertEqual(len(seq), 47)
+        ops = [d & 0xFF for d in seq]
+        stages = [(d >> 192) & 0xFF for d in seq
+                  if d & 0xFF == golden.OP_VEC]
+        self.assertEqual(stages, [1, 2, 3, 4, 5, 1, 6, 5])
+        run_events = [(d >> 160) & 0xFF for d in seq
+                      if d & 0xFF == golden.OP_RUN]
+        self.assertEqual(run_events,
+                         [0x91, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97])
+        self.assertEqual(ops[0], golden.OP_CFG)
+        self.assertEqual(ops[-2:], [golden.OP_REDUCE, golden.OP_BARRIER])
+        self.assertEqual(golden.layer_vec_checksum(seq), 0x4C838ACF)
+
+    def test_wide_and_sparse_masks(self):
+        seq = golden.layer_sequence(ntile=16, k_chunks=4)
+        self.assertEqual(len(seq), 131)
+        self.assertTrue(any(golden.decode_mask(d) == 0xFFFF
+                            for d in seq))
+        self.assertTrue(any(golden.decode_mask(d) == 0x8000
+                            for d in seq))
+        sparse = golden.layer_sequence(ntile=4, mask=0b0101)
+        dma_w = [d for d in sparse if d & 0xFF == golden.OP_DMA_W]
+        self.assertEqual(len(dma_w), 14)  # 2 tiles x 7 projections
+        for bad in (0, 33):
+            with self.assertRaises(ValueError):
+                golden.layer_sequence(ntile=bad)
+
+
 if __name__ == "__main__":
     unittest.main()

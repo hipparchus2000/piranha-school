@@ -12,20 +12,32 @@ MoE transformer does approximately
 
     MAC/token ~= active_params + 2 * layers * hidden * context   (attention)
 
-multiply-accumulates (1 MAC = 2 FLOP). Three independent ceilings cap
-aggregate throughput per accelerator-equivalent (sharding a model over N
-chips multiplies every ceiling by N, provided interconnect is not the
+multiply-accumulates (1 MAC = 2 FLOP). Ceilings cap aggregate
+throughput per accelerator-equivalent (sharding a model over N chips
+multiplies every ceiling by N, provided interconnect is not the
 binding constraint, which is modelled as its own ceiling):
 
   compute : MAC/s * efficiency / MAC-per-token        (batch-independent)
-  weights : batch * HBM_BW / weight_bytes_read        (batch amortises
-            the weight stream; weight_bytes = active_params * bytes/weight
-            for dense, expert bytes touched per step for MoE -- here
-            approximated by active_params, see DESIGN.md caveat)
-  KV      : HBM_BW / (context * kv_bytes_per_position) (batch-independent:
-            every sequence re-reads its own KV cache every token)
+  hbm     : HBM_BW / (touched_weight_bytes_per_step / batch
+                      + context * kv_bytes_per_position)
+            Weight streaming and KV re-reads draw on the SAME HBM
+            bandwidth, so their times add (simulator correction,
+            applied 23 Dec 2026; the old independent weights/KV
+            ceilings double-counted HBM). Batch amortises the weight
+            stream only; every sequence re-reads its own KV cache
+            every token. ``weights_only`` / ``kv_only`` are kept in
+            the ceilings dict as labelled diagnostics, never binding.
+            For MoE, touched bytes are the experts actually touched
+            per step (see Model.expert_touch_frac), not active params.
   comms   : link_BW / comms_bytes_per_token           (optional)
   latency : batch / min_step_seconds                  (batch-1 floor)
+
+Decode-only basis: prefill MACs are not priced here. Prompt-heavy
+workloads pay prefill compute on top (SIMULATOR.md workload runs);
+pricing that needs a prompt:output mix input, a later slice.
+Efficiency 0.65 is the compute-ceiling assumption only; achieved MAC
+efficiency when HBM-bound is an output (~0.23 7B / 0.55 70B at batch
+64 per simulator), not a knob to lower to fit HBM-bound cases.
 
 Cost per million tokens, whole-system (never chip-only):
 
@@ -75,6 +87,10 @@ class Model:
     kv_bytes_per_position: float  # K+V, all layers, at stored precision
     context: int = 4096
     bytes_per_weight: float = 0.53  # FP4 0.5 + group scales ~6% (estimate)
+    num_experts: int = 0            # 0 = dense
+    top_k: int = 0                  # experts routed per token (MoE only)
+    shared_frac_of_active: float = 0.25  # shared/attention frac of active
+    routing_skew: float = 0.0       # 0 = uniform; >0 Zipf-like popularity
 
     def __post_init__(self):
         _check("active_params", self.active_params, 1e6, 1e13)
@@ -84,6 +100,18 @@ class Model:
         _check("kv_bytes_per_position", self.kv_bytes_per_position, 0, 1e7)
         _check("context", self.context, 1, 10_000_000)
         _check("bytes_per_weight", self.bytes_per_weight, 0.1, 4.0)
+        _check("num_experts", self.num_experts, 0, 100_000)
+        if int(self.num_experts) != self.num_experts:
+            raise ValueError("num_experts must be an integer")
+        _check("top_k", self.top_k, 0, 100_000)
+        if int(self.top_k) != self.top_k:
+            raise ValueError("top_k must be an integer")
+        if self.num_experts == 0 and self.top_k != 0:
+            raise ValueError("dense model (num_experts=0) requires top_k=0")
+        if self.num_experts > 0 and not 1 <= self.top_k <= self.num_experts:
+            raise ValueError("MoE requires 1 <= top_k <= num_experts")
+        _check("shared_frac_of_active", self.shared_frac_of_active, 0, 1)
+        _check("routing_skew", self.routing_skew, 0, 4)
 
     @property
     def mac_per_token(self) -> float:
@@ -91,8 +119,50 @@ class Model:
 
     @property
     def weight_bytes_per_step(self) -> float:
-        """Bytes streamed per decode step if weights are not SRAM-resident."""
+        """Active-parameter weight bytes per decode step. For MoE this is
+        NOT the streamed bytes (see touched_weight_bytes_per_step)."""
         return self.active_params * self.bytes_per_weight
+
+    def expert_touch_frac(self, batch: int) -> float:
+        """Fraction of the routed-expert pool touched in one decode step.
+
+        Uniform routing (headline, conservative):
+            frac = 1 - (1 - top_k/num_experts)**batch
+        Skew > 0: popularity-sum approximation
+            frac = mean_i(1 - (1-p_i)**(top_k*batch))
+        with Zipf-like p_i as in simulator MoeSpec.popularity;
+        labelled approximate. Dense models touch no expert pool: 0.
+        """
+        _check("batch", batch, 1, 1_000_000)
+        if int(batch) != batch:
+            raise ValueError("batch must be an integer")
+        if self.num_experts == 0:
+            return 0.0
+        if self.routing_skew == 0:
+            return 1.0 - (1.0 - self.top_k / self.num_experts) ** batch
+        w = [1.0 / (i + 1) ** self.routing_skew
+             for i in range(self.num_experts)]
+        total = sum(w)
+        draws = self.top_k * batch
+        return sum(1.0 - (1.0 - wi / total) ** draws
+                   for wi in w) / self.num_experts
+
+    def touched_params_per_step(self, batch: int) -> float:
+        """Params whose weight bytes are streamed in one decode step.
+
+        Dense: active_params. MoE: shared params always, plus the
+        touched fraction of the routed pool (total - shared). At large
+        batch this approaches total_params, however small active is.
+        """
+        if self.num_experts == 0:
+            _check("batch", batch, 1, 1_000_000)
+            return float(self.active_params)
+        shared = self.active_params * self.shared_frac_of_active
+        frac = self.expert_touch_frac(batch)
+        return shared + frac * (self.total_params - shared)
+
+    def touched_weight_bytes_per_step(self, batch: int) -> float:
+        return self.touched_params_per_step(batch) * self.bytes_per_weight
 
     @property
     def total_weight_bytes(self) -> float:
@@ -172,15 +242,25 @@ class Result:
         return self.hw_pence_per_m / t if t else 0.0
 
 
+def binding_ceilings(c: dict) -> dict:
+    """Ceilings that can bind; ``*_only`` entries are diagnostics."""
+    return {k: v for k, v in c.items() if not k.endswith("_only")}
+
+
 def ceilings(model: Model, system: System, batch: int) -> dict:
     _check("batch", batch, 1, 1_000_000)
     if int(batch) != batch:
         raise ValueError("batch must be an integer")
     c = {"compute": system.mac_per_second * system.efficiency / model.mac_per_token}
     if system.hbm_bandwidth > 0:
-        c["weights"] = batch * system.hbm_bandwidth / model.weight_bytes_per_step
-        if model.kv_bytes_read_per_token > 0:
-            c["kv"] = system.hbm_bandwidth / model.kv_bytes_read_per_token
+        touched = model.touched_weight_bytes_per_step(batch)
+        kv = model.kv_bytes_read_per_token
+        # One HBM, summed traffic: weight bytes amortised over the
+        # batch plus per-sequence KV re-reads, same bandwidth.
+        c["hbm"] = system.hbm_bandwidth / (touched / batch + kv)
+        c["weights_only"] = batch * system.hbm_bandwidth / touched
+        if kv > 0:
+            c["kv_only"] = system.hbm_bandwidth / kv
     if system.link_bandwidth > 0 and system.comms_bytes_per_token > 0:
         c["comms"] = system.link_bandwidth / system.comms_bytes_per_token
     if system.min_step_seconds > 0:
@@ -194,7 +274,8 @@ def evaluate(model: Model, system: System, econ: Economics, batch: int,
     (1.0 = off; >1 only if acceptance beats the extra verify compute)."""
     _check("speculative_factor", speculative_factor, 0.1, 10.0)
     c = ceilings(model, system, batch)
-    bound = min(c, key=c.get)
+    binding = binding_ceilings(c)
+    bound = min(binding, key=binding.get)
     tok_s = c[bound] * speculative_factor
     lifetime_tokens = tok_s * econ.utilisation * econ.lifetime_years * SECONDS_PER_YEAR
     hw = system.capex_gbp * econ.finance_factor / lifetime_tokens * 1e8
@@ -211,12 +292,59 @@ def evaluate(model: Model, system: System, econ: Economics, batch: int,
                   hw, energy, opex)
 
 
-def required_batch_to_saturate_compute(model: Model, system: System) -> float:
-    """Batch at which weight streaming stops binding (HBM systems)."""
+def weight_stream_compute_crossover(model: Model, system: System) -> float:
+    """Weight-stream/compute crossover batch ONLY: where the
+    weights_only diagnostic equals the compute ceiling, on an
+    active-parameter weight basis. This is not the scheduler target
+    and not where HBM stops binding (KV traffic shares the HBM);
+    see saturation_batch. The old ~30-35 figure was this crossover
+    misread as saturation."""
     if system.hbm_bandwidth == 0:
         return 1.0
     return (system.mac_per_second * system.efficiency / model.mac_per_token
             * model.weight_bytes_per_step / system.hbm_bandwidth)
+
+
+# Backwards-compatible alias; documented as crossover only, above.
+required_batch_to_saturate_compute = weight_stream_compute_crossover
+
+
+def saturation_batch(model: Model, system: System, frac: float = 0.9) -> int:
+    """Smallest integer batch reaching ``frac`` of the asymptotic
+    ceiling min(compute, HBM_BW/(context*kv_bytes_per_position)).
+
+    Throughput here is min(compute, hbm) (comms/latency ceilings are
+    separate constraints, not batch-saturation physics). The MoE
+    values are asymptote-chasing, not a scheduler recommendation:
+    latency at those batches is absurd for most serving. Practical
+    target cohort >=64, preferably 128 where latency allows.
+    """
+    _check("frac", frac, 0, 1, lo_inclusive=False)
+    compute = (system.mac_per_second * system.efficiency
+               / model.mac_per_token)
+    kv = model.kv_bytes_read_per_token
+    asymptote = compute
+    if system.hbm_bandwidth > 0 and kv > 0:
+        asymptote = min(compute, system.hbm_bandwidth / kv)
+    target = frac * asymptote
+
+    def throughput(batch: int) -> float:
+        c = ceilings(model, system, batch)
+        return min(c["compute"], c.get("hbm", math.inf))
+
+    if throughput(1) >= target:
+        return 1
+    lo, hi = 1, 1_000_000
+    if throughput(hi) < target:
+        raise ValueError(
+            f"frac={frac} of asymptote not reached by batch {hi}")
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if throughput(mid) >= target:
+            hi = mid
+        else:
+            lo = mid
+    return hi
 
 
 def chips_for_sram_residency(model: Model, system: System,
@@ -272,10 +400,15 @@ MODELS = [
           kv_bytes_per_position=64 * 8 * 128 * 2),
     Model("70B dense", 70e9, 70e9, layers=80, hidden=8192,
           kv_bytes_per_position=80 * 8 * 128 * 2),
+    # MoE structure 64 experts, top-2, shared 25% of active:
+    # simulator-modelled for 70B/10B. Applying the same structure to
+    # 200B/20B is a stated assumption, not simulator-validated.
     Model("MoE 70B total / 10B active", 10e9, 70e9, layers=48, hidden=6144,
-          kv_bytes_per_position=48 * 8 * 128 * 2),
+          kv_bytes_per_position=48 * 8 * 128 * 2,
+          num_experts=64, top_k=2),
     Model("MoE 200B total / 20B active", 20e9, 200e9, layers=64, hidden=8192,
-          kv_bytes_per_position=64 * 8 * 128 * 2),
+          kv_bytes_per_position=64 * 8 * 128 * 2,
+          num_experts=64, top_k=2),
 ]
 
 def piranha_chip(capex_gbp: float, name: str) -> System:
@@ -323,6 +456,24 @@ def results_markdown() -> str:
                "electricity 10p/kWh wholesale scenario, PUE 1.15, opex 5% of "
                "capex/year, straight-line amortisation. Context 4096, FP4 "
                "weights 0.53 B/weight incl. group scales, FP8 KV.\n")
+    out.append("Basis corrections applied 23 Dec 2026 (simulator "
+               "validation, SIMULATOR.md): weight streaming and KV "
+               "re-reads share one HBM ceiling (traffic summed, not "
+               "independent ceilings); MoE weight traffic is experts "
+               "actually touched per step (64 experts, top-2, shared "
+               "25% of active, uniform routing headline; skew 0.8 is "
+               "a sensitivity row), not active parameters. The 64/2/"
+               "25% structure is simulator-modelled for MoE 70B/10B; "
+               "applying it to MoE 200B/20B is a stated assumption, "
+               "not simulator-validated. Decode-only basis: prefill "
+               "is not priced here -- prompt-heavy decode tok/s falls "
+               "by roughly the prompt:output MAC share (SIMULATOR.md "
+               "workload runs); pricing prefill needs a prompt:output "
+               "mix input, next slice, not silently assumed. "
+               "Efficiency 0.65 is the compute-ceiling assumption; "
+               "achieved MAC efficiency at batch 64 is an output, "
+               "HBM-bound (~0.23 7B / 0.55 70B per simulator), and is "
+               "not lowered to fit HBM-bound cases.\n")
 
     out.append("## Reference chip\n")
     out.append(f"1024 tiles x 256 FP4 MAC/cycle x 1.25 GHz = "
@@ -336,30 +487,61 @@ def results_markdown() -> str:
     out.append("|---|---:|---:|---|---:|---:|---:|---:|")
     sysv = VOLUME_SCENARIOS[1]
     for m in MODELS:
-        for b in (1, 8, 32, 64, 256):
+        for b in (1, 8, 32, 64, 128, 256):
             r = evaluate(m, sysv, BASE_ECON, b)
             out.append(f"| {m.name} | {b} | {_fmt(r.tok_per_s,0)} | {r.bound} | "
                        f"{_fmt(r.hw_pence_per_m)} | {_fmt(r.energy_pence_per_m)} | "
                        f"{_fmt(r.opex_pence_per_m)} | **{_fmt(r.total_pence_per_m)}** |")
     out.append("")
-    out.append("Reading: batch 1 is weight-bandwidth bound and roughly 14-35x "
-               "dearer per token than batch 64. Past the saturation batch, KV "
-               "re-reads (context x KV bytes, per sequence) become the ceiling "
-               "for small models; compute binds for large active-parameter "
-               "models. Batching is the product.\n")
+    out.append("Reading: batch 1 is HBM-bound (weight streaming) and "
+               "roughly 3-30x dearer per token than batch 64 (MoE least, "
+               "because batch 1 touches few experts; 70B dense most). "
+               "At batch 64 every reference model is HBM-bound: weight "
+               "bytes amortised over the batch plus per-sequence KV "
+               "re-reads on the same 3 TB/s. 70B dense reaches the "
+               "compute ceiling by batch 128; the others keep gaining "
+               "towards their KV asymptote. Gains 64->128: 7B +10%, "
+               "70B +18% (to compute), MoE 70/10 +32%, MoE 200/20 "
+               "+47% -- MoE keeps gaining because touched-expert bytes "
+               "amortise. Batching is the product; practical target "
+               "cohort >=64, preferably 128 where latency allows.\n")
+    out.append("MoE touch at batch 64 (uniform): touch fraction "
+               f"{MODELS[3].expert_touch_frac(64):.3f} of the expert pool, "
+               f"touched bytes {MODELS[3].touched_params_per_step(64)/MODELS[3].active_params:.2f}x "
+               "the active-parameter figure; at batch 1 touched is "
+               f"{MODELS[3].touched_params_per_step(1)/MODELS[3].active_params:.2f}x active "
+               "(the old active-parameter model was pessimistic there). "
+               "Routing skew 0.8 sensitivity (approximate popularity-sum): "
+               f"MoE 70/10 batch 64 {_fmt(evaluate(replace(MODELS[3], routing_skew=0.8), sysv, BASE_ECON, 64).tok_per_s,0)} tok/s, "
+               f"{_fmt(evaluate(replace(MODELS[3], routing_skew=0.8), sysv, BASE_ECON, 64).total_pence_per_m)} p/M -- "
+               "skew helps because fewer experts are touched. Structural "
+               "fixes (expert residency/replication, hot-expert SRAM, "
+               "fewer/larger experts) beat batch for MoE; not booked "
+               "until placement is simulated.\n")
 
     out.append("## Saturation batch and SRAM residency\n")
-    out.append("| model | batch to saturate compute (HBM) | chips to hold all weights in SRAM | MAC/token incl attention |")
-    out.append("|---|---:|---:|---:|")
+    out.append("| model | saturation batch (90% of asymptote) | weight-stream/compute crossover (diagnostic) | chips to hold all weights in SRAM | MAC/token incl attention |")
+    out.append("|---|---:|---:|---:|---:|")
     for m in MODELS:
-        out.append(f"| {m.name} | {required_batch_to_saturate_compute(m, sysv):.0f} | "
+        out.append(f"| {m.name} | {saturation_batch(m, sysv)} | "
+                   f"{weight_stream_compute_crossover(m, sysv):.0f} | "
                    f"{chips_for_sram_residency(m, sysv)} | {m.mac_per_token/1e9:.1f}B |")
     out.append("")
-    out.append("SRAM residency at 85% usable SRAM. Residency removes the weight-"
-               "stream ceiling but needs many chips for capacity; HBM streaming "
-               "with batch >= saturation reaches the same compute ceiling with "
-               "far fewer chips. Residency wins on latency/determinism and "
-               "small hot models/experts, not automatically on p/M.\n")
+    out.append("Saturation batch = smallest batch reaching 90% of the "
+               "asymptotic ceiling min(compute, HBM_BW/(context x KV "
+               "bytes)). The crossover column is the old ~30-35 figure: "
+               "where weight streaming alone would stop binding against "
+               "compute -- a diagnostic, not the scheduler target, "
+               "because KV traffic shares the HBM. 70B HBM/compute "
+               "crossover is ~95 (compute binds from batch 128 in the "
+               "table). The MoE saturation batches (830 / 1777) are "
+               "asymptote-chasing, not a scheduler recommendation: "
+               "latency there is absurd for most serving. SRAM "
+               "residency at 85% usable SRAM removes touched-weight "
+               "traffic from HBM (leaving the KV term) but needs many "
+               "chips for capacity; residency wins on latency/"
+               "determinism and small hot models/experts, not "
+               "automatically on p/M.\n")
 
     out.append("## Volume / capex sensitivity (batch 64)\n")
     out.append("| scenario | " + " | ".join(m.name for m in MODELS) + " |")
@@ -369,7 +551,10 @@ def results_markdown() -> str:
         out.append(f"| {s.name} | " + " | ".join(cells) + " |")
     out.append("")
     out.append("Units: total pence per million tokens. GPU rows are parametric "
-               "scenarios, not vendor prices/specs.\n")
+               "scenarios, not vendor prices/specs, and get the same "
+               "shared-HBM / MoE-touch physics as piranha rows -- "
+               "otherwise the comparison is rigged (scenario C 70B is "
+               "HBM-bound under the corrected model).\n")
 
     out.append("## Utilisation and electricity sensitivity (70B dense, batch 64, volume)\n")
     out.append("| utilisation | elec 5p/kWh | elec 10p/kWh | elec 20p/kWh | elec 45p/kWh |")
@@ -442,12 +627,12 @@ def results_markdown() -> str:
                "500M for GBP9 (9 Dec) = 1.8p/M. Task basis ~1p/M. Token mix "
                "(input/output/cached, model active size, subsidy) is "
                "unknown, so this is a price reference, not a cost "
-               "measurement. On the volume piranha scenario at batch 64, "
-               "1p/M is in the neighbourhood of a 7B-class dense model or a "
-               "smaller-active MoE on these scenarios; a 70B dense model "
-               "lands at several p/M unless capex, "
-               "utilisation or efficiency improve beyond the scenario. "
-               "That gap is the design target, stated plainly.\n")
+               "measurement. On the corrected volume scenario at batch "
+               "64, ~1p/M is below even 7B dense (1.65p/M) and needs "
+               "batch ~256 plus high-volume capex (GBP6k, batch 256 "
+               "~0.79p/M by scaling) or smaller-active models on these "
+               "scenarios; 70B dense lands at 6.33p/M. That gap is the "
+               "design target, stated plainly.\n")
 
     out.append("## Rack scaling (volume scenario, batch 64, 70B dense)\n")
     out.append("| unit | chips | peak TOPS FP4 | SRAM | power | capex scenario | tok/s |")

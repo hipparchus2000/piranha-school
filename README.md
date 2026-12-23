@@ -29,7 +29,8 @@ economics) that they are separate directories with separate designs.
 They share only the primitives in `shared/` that are genuinely common:
 the MAC tile, cluster fabric (descriptor DMA, broadcast, reduction,
 barrier, mesh, defect mask, MoE placement table), the F00 cluster
-controller interface/stub, the descriptor format, and the golden model.
+controller (16-bit microcoded sequencer, not a full F00 CPU), the
+layer-slice sequencer, the descriptor format, and the golden model.
 Anything variant-specific lives in the variant directory; if a shared
 primitive needs to diverge, it forks into the variants rather than
 growing variant flags.
@@ -43,7 +44,8 @@ docs/
   original/             superseded evaluation + pipeline job (history)
 shared/
   rtl/                  piranha_tile.v, piranha_cluster.v,
-                        f00_cluster_ctrl_stub.v (labelled stub, not a CPU)
+                        f00_cluster_ctrl.v (microcoded sequencer,
+                        not a full F00 CPU), piranha_layer_seq.v
   golden.py             host golden model (mirrors RTL arithmetic/cycles)
   test_golden.py        boundary tests
   tb/                   self-checking testbench + generated vectors
@@ -62,7 +64,7 @@ gowin left when the board arrives"). Full account:
   golden 6 tests, cluster TB PASS (RUN 15 cycles K=64/batch=2),
   board TBs PASS (uart/crc, host protocol, descriptor/DDR adapter,
   SD SPI, board top, bring-up banner/echo), local Qwen model 31
-  tests, datacentre 38 tests (16 token-cost + 22 simulator), host
+  tests, datacentre 48 tests (26 token-cost + 22 simulator), host
   client 8 tests, board file checks PASS. Verilator lint: 99
   warnings, no errors (unused/width, reviewed).
 - Board stages ready for Gowin: stage 0 bring-up (banner/echo/LED,
@@ -83,10 +85,12 @@ gowin left when the board arrives"). Full account:
   KV, golden layer-slice vectors; decode estimate 13.86 tok/s
   (0.5B, assumed 100 MHz + 4 GB/s DDR, DDR-bound) — estimate, not
   measurement. Token ids 32-bit on wire; >=151,665 rejected.
-- Datacentre headline (analytic, volume, batch 64): 7B 1.36p/M,
-  MoE 70B/10B 2.04p/M, 70B 5.37p/M. Simulator validation now
-  quantifies corrections: shared HBM 0.82–0.85x, MoE expert touch
-  0.44–0.49x at batch 64 (`variants/datacentre/SIMULATOR.md`).
+- Datacentre headline (corrected analytic, volume, batch 64,
+  decode-only): 7B 1.65p/M, MoE 70B/10B 4.60p/M, 70B 6.33p/M, all
+  HBM-bound. Simulator corrections (shared HBM 0.82–0.85x dense,
+  MoE expert touch 0.44–0.49x at batch 64 vs the old model) are
+  applied in the token-cost model
+  (`variants/datacentre/SIMULATOR.md`, `RESULTS.md`).
 - Remaining: Gowin trial with board, B/C + revision ID, DDR3 IP
   generation/binding + bandwidth measurement, SD CS pin
   confirmation, physical bring-up. Exact blockers in

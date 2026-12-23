@@ -1,7 +1,9 @@
 // Board controller: executes validated host frames (host_proto) --
 // HELLO / STATUS / LOAD_MODEL chunk / DESC / RUN / SET_PARAMS /
-// PROMPT / DECODE / RESET_SESSION / SD_LOAD / SD_INIT -- driving the
-// descriptor queue, DDR load stream and SD host. All payload lengths
+// PROMPT / DECODE / RESET_SESSION / SD_LOAD / SD_INIT / LAYER /
+// VEC_LOAD / VEC_READ -- driving the descriptor queue, DDR load
+// stream, SD host, layer sequencer + F00-class controller and the
+// vector-unit scratch. All payload lengths
 // and address ranges are bounds-checked before any side effect;
 // failures return ERROR [orig_op, code] (codes in host_proto.v).
 //
@@ -15,6 +17,8 @@
 //               flags: [0]ctrl_busy [1]sd_ready [2]ddr_busy [3]queue_empty
 //   LOAD_MODEL  [ddr_addr32][data...] -> LOAD_ACK [bytes32][total32]
 //   DESC        [32-byte cluster descriptor] -> [level16][pushed32]
+//               (op 1..7 incl. VEC; 256-bit descriptor passes
+//               through unchanged, wide tile mask included)
 //   RUN/DECODE  [session][max_tokens16][flags] (0 or 4B) -> TOKEN
 //               [session][token32][flags][epoch16][reduce32]     (12B)
 //               Waits for the descriptor queue to drain (bounded).
@@ -29,6 +33,28 @@
 //   SD_LOAD     [lba32][blocks16][ddr_addr32] -> [bytes32][lba32]
 //               Auto-inits the card first if needed; streams SD->DDR.
 //   SD_INIT     [] -> [ready][ccs][err_code]
+//   LAYER       [mask32][k_chunks16][batch][position16][expert]
+//               [w_src32][act_src32][kv_base32]          (22B)
+//               -> [status][ctrl_err][steps16][vec_ops16]
+//                  [reduce32][epoch16][vec_checksum32]   (16B)
+//               Runs one layer slice via piranha_layer_seq +
+//               f00_cluster_ctrl (descriptor source mux in the
+//               board top); status 0=ok 1=layer/controller error.
+//               Board NTILE<=8: mask bits >=NTILE rejected (the
+//               32-bit wide mask is a cluster/controller feature
+//               for NTILE<=32 variants). k_chunks*LANES<=256
+//               (vector-unit scratch depth) in this slice.
+//   VEC_LOAD    [bank][word_off16][64-bit words...] -> [bank]
+//               [word_off16][words16]; bank 0=A 1=B 2=C, word =
+//               4x int16 Q6.10 elements. Idle only (ERR_BUSY).
+//   VEC_READ    [bank][word_off16][count8<=3] -> [bank]
+//               [word_off16][words...]
+//   STATUS is 40B: first 24B as before, then [flags2][ctrl_err]
+//               [layer_stage][vec_last_op][steps16][issued16]
+//               [completed16][vec_ops16][vec_checksum32];
+//               flags2: [0]layer_busy [1]vec_busy [2]layer_err
+//               [3]vec_err. HELLO_ACK[14]=caps (bit0 LAYER, bit1
+//               VEC scratch), [15]=vector scratch words.
 `timescale 1ns/1ps
 module board_ctrl #(
     parameter NTILE       = 8,
@@ -89,6 +115,34 @@ module board_ctrl #(
     input  wire [7:0]  sd_err_code,
     input  wire        sd_ccs,
     input  wire        sdw_idle,
+    // layer sequencer + controller + vector unit (board top)
+    output reg         layer_start,
+    output reg  [31:0] layer_mask,
+    output reg  [15:0] layer_k_chunks,
+    output reg  [7:0]  layer_batch,
+    output reg  [15:0] layer_position,
+    output reg  [7:0]  layer_expert,
+    output reg  [31:0] layer_w_src,
+    output reg  [31:0] layer_act_src,
+    output reg  [31:0] layer_kv_base,
+    input  wire        layer_busy,
+    input  wire        layer_err,
+    input  wire [7:0]  layer_stage,
+    input  wire [15:0] layer_steps,
+    input  wire [7:0]  ctrl_err_code,
+    input  wire [15:0] ctrl_issued,
+    input  wire [15:0] ctrl_completed,
+    input  wire        vec_busy,
+    input  wire        vec_err,
+    input  wire [3:0]  vec_last_op,
+    input  wire [15:0] vec_op_count,
+    input  wire [31:0] vec_checksum,
+    output reg         vec_scr_wr_en,
+    output reg  [1:0]  vec_scr_bank,
+    output reg  [5:0]  vec_scr_addr,
+    output reg  [63:0] vec_scr_wr_data,
+    output reg         vec_scr_rd_en,
+    input  wire [63:0] vec_scr_rd_data,
     // misc status in / out
     input  wire        ddr_busy,
     input  wire [15:0] ddr_err_count,
@@ -100,16 +154,18 @@ module board_ctrl #(
     localparam OP_HELLO=8'h01, OP_STATUS=8'h02, OP_LOAD=8'h03,
                OP_DESC=8'h04, OP_RUN=8'h05, OP_SET_PARAMS=8'h06,
                OP_PROMPT=8'h07, OP_DECODE=8'h08, OP_RESET=8'h09,
-               OP_SD_LOAD=8'h0A, OP_SD_INIT=8'h0B;
+               OP_SD_LOAD=8'h0A, OP_SD_INIT=8'h0B, OP_LAYER=8'h0C,
+               OP_VEC_LOAD=8'h0D, OP_VEC_READ=8'h0E;
     localparam ERR_UNKNOWN=8'd4, ERR_BADLEN=8'd5, ERR_QFULL=8'd6,
                ERR_ADDR=8'd7, ERR_TIMEOUT=8'd8, ERR_BADDESC=8'd9,
-               ERR_SD=8'd10;
+               ERR_SD=8'd10, ERR_BUSY=8'd13;
 
     localparam S_IDLE=4'd0, S_READ=4'd1, S_LOAD_STREAM=4'd2,
                S_LOAD_WAIT=4'd3, S_DESC_PUSH=4'd4, S_RUN_WAIT=4'd5,
                S_SD_INIT_WAIT=4'd6, S_SD_READ_WAIT=4'd7,
                S_RSP_HDR=4'd8, S_RSP_STREAM=4'd9, S_RSP_WAIT=4'd10,
-               S_ACK=4'd11, S_DISPATCH=4'd12;
+               S_ACK=4'd11, S_DISPATCH=4'd12, S_LAYER_WAIT=4'd13,
+               S_VEC_LOAD=4'd14, S_VEC_READ=4'd15;
     reg [3:0] state;
     assign ctrl_busy = (state != S_IDLE);
 
@@ -117,7 +173,7 @@ module board_ctrl #(
     reg [15:0] len_r;
     reg [15:0] idx;               // payload read / rsp stream index
     reg [7:0]  hdr [0:31];        // first <=32 payload bytes
-    reg [7:0]  rsp_mem [0:31];
+    reg [7:0]  rsp_mem [0:63];
     reg [31:0] wait_cnt;
     reg [31:0] load_base, load_bytes;
     reg [7:0]  session_r;
@@ -125,10 +181,23 @@ module board_ctrl #(
     reg [31:0] last_token_r;
     reg [7:0]  kv_prec_r, param_flags_r;
     reg        sd_for_load;       // SD init was for a following SD_LOAD
+    reg        layer_seen_busy;
+    reg [1:0]  vec_bank_r;
+    reg [15:0] vec_woff_r, vec_words_r;
+    reg [63:0] vec_word_r;
+    reg [2:0]  vec_rd_wait;
 
     wire [31:0] hdr32_0 = {hdr[3], hdr[2], hdr[1], hdr[0]};
     wire [31:0] hdr32_4 = {hdr[7], hdr[6], hdr[5], hdr[4]};
     wire [31:0] hdr32_6 = {hdr[9], hdr[8], hdr[7], hdr[6]};
+    wire [31:0] hdr32_10 = {hdr[13], hdr[12], hdr[11], hdr[10]};
+    wire [31:0] hdr32_14 = {hdr[17], hdr[16], hdr[15], hdr[14]};
+    wire [31:0] hdr32_18 = {hdr[21], hdr[20], hdr[19], hdr[18]};
+    // LAYER range checks (33-bit, no wrap)
+    wire [32:0] layer_w_end = {1'b0, hdr32_10} +
+        (33'd7 * NTILE * {17'b0, hdr[5], hdr[4]} * 33'd8);
+    wire [32:0] layer_a_end = {1'b0, hdr32_14} +
+        ({17'b0, hdr[5], hdr[4]} * {25'b0, hdr[6]} * 33'd16);
 
     // load streaming is combinational from the payload buffer
     assign ld_valid = (state == S_LOAD_STREAM);
@@ -137,7 +206,7 @@ module board_ctrl #(
     assign ld_last  = (idx + 1'b1 >= len_r);
 
     assign rsp_byte_valid = (state == S_RSP_STREAM);
-    assign rsp_byte_data  = rsp_mem[idx[4:0] % 32];
+    assign rsp_byte_data  = rsp_mem[idx[5:0]];
 
     integer i;
     task set_error;
@@ -167,10 +236,21 @@ module board_ctrl #(
             prompt_count_r <= 0; last_token_r <= 0;
             kv_prec_r <= 0; param_flags_r <= 0; sd_for_load <= 1'b0;
             ctrl_err_count <= 0; load_total_bytes <= 0;
-            for (i = 0; i < 32; i = i + 1) begin hdr[i] <= 0; rsp_mem[i] <= 0; end
+            layer_start <= 1'b0; layer_mask <= 0; layer_k_chunks <= 0;
+            layer_batch <= 0; layer_position <= 0; layer_expert <= 0;
+            layer_w_src <= 0; layer_act_src <= 0; layer_kv_base <= 0;
+            layer_seen_busy <= 1'b0;
+            vec_scr_wr_en <= 1'b0; vec_scr_rd_en <= 1'b0;
+            vec_scr_bank <= 0; vec_scr_addr <= 0; vec_scr_wr_data <= 0;
+            vec_bank_r <= 0; vec_woff_r <= 0; vec_words_r <= 0;
+            vec_word_r <= 0; vec_rd_wait <= 0;
+            for (i = 0; i < 32; i = i + 1) hdr[i] <= 0;
+            for (i = 0; i < 64; i = i + 1) rsp_mem[i] <= 0;
         end else begin
             frm_ack <= 1'b0;
             sd_init_start <= 1'b0; sd_read_start <= 1'b0;
+            layer_start <= 1'b0;
+            vec_scr_wr_en <= 1'b0; vec_scr_rd_en <= 1'b0;
             case (state)
                 S_IDLE: begin
                     rsp_valid <= 1'b0; desc_push_valid <= 1'b0;
@@ -223,7 +303,8 @@ module board_ctrl #(
                                     rsp_mem[11] <= FW_ID[15:8];
                                     rsp_mem[12] <= (DDR_BYTES >> 20);
                                     rsp_mem[13] <= (DDR_BYTES >> 28);
-                                    rsp_mem[14] <= 8'b0; rsp_mem[15] <= 8'b0;
+                                    rsp_mem[14] <= 8'h03; // LAYER+VEC
+                                    rsp_mem[15] <= 8'd64; // vec words
                                     set_rsp(8'h81, 16'd16);
                                 end
                             end
@@ -255,7 +336,25 @@ module board_ctrl #(
                                     rsp_mem[21] <= ddr_err_count[15:8];
                                     rsp_mem[22] <= ctrl_err_count[7:0];
                                     rsp_mem[23] <= ctrl_err_count[15:8];
-                                    set_rsp(8'h82, 16'd24);
+                                    rsp_mem[24] <= {4'b0, vec_err,
+                                                    layer_err, vec_busy,
+                                                    layer_busy};
+                                    rsp_mem[25] <= ctrl_err_code;
+                                    rsp_mem[26] <= layer_stage;
+                                    rsp_mem[27] <= {4'b0, vec_last_op};
+                                    rsp_mem[28] <= layer_steps[7:0];
+                                    rsp_mem[29] <= layer_steps[15:8];
+                                    rsp_mem[30] <= ctrl_issued[7:0];
+                                    rsp_mem[31] <= ctrl_issued[15:8];
+                                    rsp_mem[32] <= ctrl_completed[7:0];
+                                    rsp_mem[33] <= ctrl_completed[15:8];
+                                    rsp_mem[34] <= vec_op_count[7:0];
+                                    rsp_mem[35] <= vec_op_count[15:8];
+                                    rsp_mem[36] <= vec_checksum[7:0];
+                                    rsp_mem[37] <= vec_checksum[15:8];
+                                    rsp_mem[38] <= vec_checksum[23:16];
+                                    rsp_mem[39] <= vec_checksum[31:24];
+                                    set_rsp(8'h82, 16'd40);
                                 end
                             end
                             OP_LOAD: begin
@@ -283,8 +382,10 @@ module board_ctrl #(
                             end
                             OP_DESC: begin
                                 if (len_r != 32) set_error(ERR_BADLEN);
-                                else if (hdr[0] < 1 || hdr[0] > 6)
+                                else if (hdr[0] < 1 || hdr[0] > 7)
                                     set_error(ERR_BADDESC);
+                                else if (layer_busy)
+                                    set_error(ERR_BUSY);
                                 else if (!desc_push_ready)
                                     set_error(ERR_QFULL);
                                 else begin
@@ -373,6 +474,81 @@ module board_ctrl #(
                                     state <= S_SD_INIT_WAIT;
                                 end
                             end
+                            OP_LAYER: begin
+                                if (len_r != 22) set_error(ERR_BADLEN);
+                                else if (layer_busy || vec_busy ||
+                                         desc_level != 0 ||
+                                         desc_done_count != desc_pushed ||
+                                         tile_busy_mask != 8'b0)
+                                    set_error(ERR_BUSY);
+                                else if (hdr32_0 == 0 ||
+                                         (hdr32_0 >> NTILE) != 0 ||
+                                         {hdr[5], hdr[4]} == 0 ||
+                                         {hdr[5], hdr[4]} >
+                                             (16'd256 / LANES[15:0]) ||
+                                         hdr[6] == 0 || hdr[6] > 8)
+                                    set_error(ERR_BADDESC);
+                                else if (layer_w_end > DDR_BYTES ||
+                                         layer_a_end > DDR_BYTES ||
+                                         hdr32_18 >= DDR_BYTES)
+                                    set_error(ERR_ADDR);
+                                else begin
+                                    layer_mask <= hdr32_0;
+                                    layer_k_chunks <= {hdr[5], hdr[4]};
+                                    layer_batch <= hdr[6];
+                                    layer_position <= {hdr[8], hdr[7]};
+                                    layer_expert <= hdr[9];
+                                    layer_w_src <= hdr32_10;
+                                    layer_act_src <= hdr32_14;
+                                    layer_kv_base <= hdr32_18;
+                                    layer_start <= 1'b1;
+                                    layer_seen_busy <= 1'b0;
+                                    wait_cnt <= 0;
+                                    state <= S_LAYER_WAIT;
+                                end
+                            end
+                            OP_VEC_LOAD: begin
+                                if (len_r < 11 || ((len_r - 16'd3) & 16'd7) != 0)
+                                    set_error(ERR_BADLEN);
+                                else if (layer_busy || vec_busy ||
+                                         desc_level != 0 ||
+                                         desc_done_count != desc_pushed)
+                                    set_error(ERR_BUSY);
+                                else if (hdr[0] > 2 ||
+                                         ({hdr[2], hdr[1]} +
+                                          ((len_r - 16'd3) >> 3)) > 64)
+                                    set_error(ERR_BADDESC);
+                                else begin
+                                    vec_bank_r <= hdr[0][1:0];
+                                    vec_woff_r <= {hdr[2], hdr[1]};
+                                    vec_words_r <= (len_r - 16'd3) >> 3;
+                                    vec_word_r <= 64'b0;
+                                    idx <= 16'd3; pl_rd_addr <= 16'd3;
+                                    state <= S_VEC_LOAD;
+                                end
+                            end
+                            OP_VEC_READ: begin
+                                if (len_r != 4) set_error(ERR_BADLEN);
+                                else if (layer_busy || vec_busy ||
+                                         desc_level != 0 ||
+                                         desc_done_count != desc_pushed)
+                                    set_error(ERR_BUSY);
+                                else if (hdr[0] > 2 || hdr[3] == 0 ||
+                                         hdr[3] > 3 ||
+                                         ({hdr[2], hdr[1]} + hdr[3]) > 64)
+                                    set_error(ERR_BADDESC);
+                                else begin
+                                    vec_bank_r <= hdr[0][1:0];
+                                    vec_woff_r <= {hdr[2], hdr[1]};
+                                    vec_words_r <= {8'b0, hdr[3]};
+                                    idx <= 16'b0;
+                                    vec_rd_wait <= 3'b0;
+                                    rsp_mem[0] <= hdr[0];
+                                    rsp_mem[1] <= hdr[1];
+                                    rsp_mem[2] <= hdr[2];
+                                    state <= S_VEC_READ;
+                                end
+                            end
                             default: set_error(ERR_UNKNOWN);
                         endcase
                 end
@@ -413,7 +589,8 @@ module board_ctrl #(
                 end
                 S_RUN_WAIT: begin
                     if (desc_level == 0 && desc_done_count == desc_pushed &&
-                        tile_busy_mask == 8'b0) begin
+                        tile_busy_mask == 8'b0 && !layer_busy &&
+                        !vec_busy) begin
                         rsp_mem[0] <= session_r;
                         rsp_mem[1] <= reduce_result[7:0] ^ last_token_r[7:0];
                         rsp_mem[2] <= reduce_result[15:8] ^ last_token_r[15:8]
@@ -465,6 +642,74 @@ module board_ctrl #(
                     end else if (wait_cnt >= WAIT_TIMEOUT)
                         set_error(ERR_TIMEOUT);
                     else wait_cnt <= wait_cnt + 1'b1;
+                end
+                S_LAYER_WAIT: begin
+                    if (layer_busy) layer_seen_busy <= 1'b1;
+                    if (layer_seen_busy && !layer_busy && !vec_busy) begin
+                        rsp_mem[0] <= {7'b0, layer_err};
+                        rsp_mem[1] <= ctrl_err_code;
+                        rsp_mem[2] <= layer_steps[7:0];
+                        rsp_mem[3] <= layer_steps[15:8];
+                        rsp_mem[4] <= vec_op_count[7:0];
+                        rsp_mem[5] <= vec_op_count[15:8];
+                        rsp_mem[6] <= reduce_result[7:0];
+                        rsp_mem[7] <= reduce_result[15:8];
+                        rsp_mem[8] <= reduce_result[23:16];
+                        rsp_mem[9] <= reduce_result[31:24];
+                        rsp_mem[10] <= barrier_epoch[7:0];
+                        rsp_mem[11] <= barrier_epoch[15:8];
+                        rsp_mem[12] <= vec_checksum[7:0];
+                        rsp_mem[13] <= vec_checksum[15:8];
+                        rsp_mem[14] <= vec_checksum[23:16];
+                        rsp_mem[15] <= vec_checksum[31:24];
+                        set_rsp(8'h8C, 16'd16);
+                    end else if (wait_cnt >= WAIT_TIMEOUT)
+                        set_error(ERR_TIMEOUT);
+                    else wait_cnt <= wait_cnt + 1'b1;
+                end
+                S_VEC_LOAD: begin
+                    // stream payload bytes into 64-bit scratch words
+                    vec_word_r[((idx - 16'd3) & 16'd7) * 8 +: 8] <=
+                        pl_rd_data;
+                    if (((idx - 16'd3) & 16'd7) == 16'd7) begin
+                        vec_scr_wr_en <= 1'b1;
+                        vec_scr_bank <= vec_bank_r;
+                        vec_scr_addr <= vec_woff_r[5:0] +
+                                        ((idx - 16'd3) >> 3);
+                        vec_scr_wr_data <= {pl_rd_data,
+                                            vec_word_r[55:0]};
+                    end
+                    if (idx + 1'b1 >= len_r) begin
+                        rsp_mem[0] <= {6'b0, vec_bank_r};
+                        rsp_mem[1] <= vec_woff_r[7:0];
+                        rsp_mem[2] <= vec_woff_r[15:8];
+                        rsp_mem[3] <= vec_words_r[7:0];
+                        rsp_mem[4] <= vec_words_r[15:8];
+                        set_rsp(8'h8D, 16'd5);
+                    end else begin
+                        idx <= idx + 1'b1; pl_rd_addr <= idx + 1'b1;
+                    end
+                end
+                S_VEC_READ: begin
+                    // idx = word index; pulse rd_en, wait 3 cycles
+                    // (sync scratch read), capture word into rsp_mem
+                    if (vec_rd_wait == 3'd0) begin
+                        vec_scr_rd_en <= 1'b1;
+                        vec_scr_bank <= vec_bank_r;
+                        vec_scr_addr <= vec_woff_r[5:0] + idx[5:0];
+                        vec_rd_wait <= 3'd1;
+                    end else if (vec_rd_wait < 3'd4) begin
+                        vec_rd_wait <= vec_rd_wait + 3'd1;
+                    end else begin
+                        for (i = 0; i < 8; i = i + 1)
+                            rsp_mem[3 + idx*8 + i] <=
+                                vec_scr_rd_data[i*8 +: 8];
+                        vec_rd_wait <= 3'b0;
+                        if (idx + 1'b1 >= vec_words_r) begin
+                            idx <= 16'b0;
+                            set_rsp(8'h8E, 16'd3 + (vec_words_r << 3));
+                        end else idx <= idx + 1'b1;
+                    end
                 end
                 S_RSP_HDR: begin
                     rsp_valid <= 1'b1; idx <= 0;

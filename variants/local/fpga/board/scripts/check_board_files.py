@@ -74,6 +74,30 @@ def check_gprj():
                   f"{fname}: referenced file exists: {f.get('path')}")
 
 
+def check_stage1_gprj():
+    for ver in ("b", "c"):
+        path = BOARD / "gowin" / f"piranha_stage1_138{ver}.gprj"
+        try:
+            root = ET.parse(path).getroot()
+        except ET.ParseError as exc:
+            check(False, f"stage1 {ver}: XML parse ({exc})")
+            continue
+        files = root.findall("./FileList/File")
+        names = {Path(f.get("path")).name for f in files}
+        need = {"piranha_tile.v", "piranha_cluster.v",
+                "f00_cluster_ctrl.v", "piranha_layer_seq.v",
+                "piranha_vec_lut.v", "piranha_vector_unit.v",
+                "board_ctrl.v", "ddr_sram.v", "tang_mega_board_top.v",
+                "piranha_stage1_top.v"}
+        check(need <= names,
+              f"stage1 {ver}: file list covers layer/vector RTL "
+              f"(missing {sorted(need - names)})")
+        for f in files:
+            target = (path.parent / f.get("path")).resolve()
+            check(target.is_file(),
+                  f"stage1 {ver}: referenced file exists: {f.get('path')}")
+
+
 def check_cst():
     text = (BOARD / "constraints" / "tang_mega_138k.cst").read_text()
     active = {}
@@ -143,6 +167,7 @@ def check_tcl():
 
 def main():
     check_gprj()
+    check_stage1_gprj()
     check_cst()
     check_sdc()
     check_rtl()

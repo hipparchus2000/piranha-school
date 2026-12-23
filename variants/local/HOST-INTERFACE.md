@@ -1,4 +1,4 @@
-# Local variant host interface (design spec, not implemented)
+# Local variant host interface (UART framing implemented; see below)
 
 Host = LenaOS/F64, Pi, or PC. Device = Tang FPGA (later appliance
 silicon). The host owns tokenisation, sampling policy, and the
@@ -32,6 +32,15 @@ UART/SPI case.
 | TOKEN | dev→host | token id, session id, flags (stop/final), optional logprob |
 | RESET_SESSION | host→dev | session id (KV scrub) |
 | STATUS | dev→host | busy, tok/s counters, temperature, fault code |
+| LAYER | host→dev | mask, k_chunks, batch, position, expert, weight/activation/KV addresses — one layer slice on device |
+| VEC_LOAD / VEC_READ | host↔dev | vector-unit scratch words (Q6.10 elements, banks A/B/C) |
+
+Implemented on the UART link (`fpga/rtl/board/host_proto.v` +
+`board_ctrl.v`, client `host/piranha_host.py`): HELLO/STATUS
+(40B, incl. layer/controller/vector state)/LOAD_MODEL/DESC/RUN/
+SET_PARAMS/PROMPT/DECODE/RESET_SESSION/SD_LOAD/SD_INIT/LAYER/
+VEC_LOAD/VEC_READ, CRC32-gated and bounds-checked. TOKEN is still
+a labelled placeholder, not sampling.
 
 ## Execution model
 

@@ -80,6 +80,17 @@ module tb_host_proto;
         .sd_lba(sd_lba), .sd_count(sd_count), .sd_ddr_base(sd_ddr_base),
         .sd_busy(1'b0), .sd_ready(1'b1), .sd_done(sd_done_r),
         .sd_err(1'b0), .sd_err_code(8'b0), .sd_ccs(1'b1), .sdw_idle(1'b1),
+        .layer_start(), .layer_mask(), .layer_k_chunks(),
+        .layer_batch(), .layer_position(), .layer_expert(),
+        .layer_w_src(), .layer_act_src(), .layer_kv_base(),
+        .layer_busy(1'b0), .layer_err(1'b0), .layer_stage(8'b0),
+        .layer_steps(16'b0), .ctrl_err_code(8'b0),
+        .ctrl_issued(16'b0), .ctrl_completed(16'b0),
+        .vec_busy(1'b0), .vec_err(1'b0), .vec_last_op(4'b0),
+        .vec_op_count(16'b0), .vec_checksum(32'b0),
+        .vec_scr_wr_en(), .vec_scr_bank(), .vec_scr_addr(),
+        .vec_scr_wr_data(), .vec_scr_rd_en(),
+        .vec_scr_rd_data(64'b0),
         .ddr_busy(1'b0), .ddr_err_count(16'd0),
         .proto_err_count(proto_err),
         .ctrl_busy(ctrl_busy), .ctrl_err_count(ctrl_err),
@@ -187,7 +198,7 @@ module tb_host_proto;
 
         // STATUS
         send_frame(8'h02, 0, 8'd1, 0); recv_frame;
-        check(r_op == 8'h82 && r_len == 24, "STATUS shape");
+        check(r_op == 8'h82 && r_len == 40, "STATUS shape");
         check(r_pay[8] == 7 && r_pay[10] == (1234 & 255), "STATUS epoch/reduce");
 
         // bad CRC LOAD: error, zero side effects

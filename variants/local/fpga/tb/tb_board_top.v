@@ -237,7 +237,7 @@ module tb_board_top;
 
         // STATUS
         send_frame(8'h02, 0); recv_frame;
-        check(r_op == 8'h82 && r_len == 24, "status frame");
+        check(r_op == 8'h82 && r_len == 40, "status frame 40B");
         check(r_pay[4] == 4, "status desc_done=4");
         check(led[1] == 0, "sd_ready LED off (no card)");
 

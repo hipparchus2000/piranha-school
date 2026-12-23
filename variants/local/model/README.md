@@ -11,6 +11,8 @@ Gowin place-and-route, no Fmax, nothing measured.**
 | `performance.py` | prefill/decode cycle + bandwidth scenarios (tiles/lanes/clock/DDR), sensitivity |
 | `vectors.py` | golden layer-GEMV-slice test vectors in RTL arithmetic (JSON/.vh emit), RMSNorm/RoPE/softmax/SiLU/GQA float references |
 | `test_model.py` | 31 tests: directed exact values, boundaries, seeded random, cross-check vs `shared/golden.py` |
+| `sampling.py` / `tokenizer_sim.py` / `kv_cache.py` / `simulate.py` | sampling reference (greedy/temp/top-k/top-p, SplitMix64), byte-BPE tokenizer + byte fallback, full GQA KV simulation, simulated TOKEN path — see `SIMULATION.md` |
+| `fp4_quality.py` / `gguf.py` | FP4 g32 vs Q8/FP16 error metrics + perplexity proxy on synthetic and real sampled rows; minimal GGUF reader/dequant for local reference data |
 
 Run: `python3 -m unittest -v` in this directory; `python3 qwen25.py`,
 `python3 performance.py`, `python3 vectors.py` print the tables below.
@@ -179,8 +181,11 @@ head; 1.5B: 6) are included for layer-slice testbenches.
 
 ## Limits
 
-- No quantisation-quality claim: FP4 group-32 vs Q4_K_M perplexity on
-  real weights is still owed (next-slices list in `../README.md`).
+- FP4 quality is now measured on real sampled rows vs
+  Q4_K_M-dequantised reference (rel Frobenius 10.67%, cosine
+  0.994304; `SIMULATION.md`), but end-to-end perplexity vs the FP16
+  checkpoint is still owed — no forward pass/corpus yet, and the
+  proxy there is labelled as a proxy.
 - Activation/KV SRAM residency, DDR refresh/bank behaviour, host-link
   latency and sampling cost are scenario knobs or excluded, stated
   in `performance.py`; board measurements replace them.

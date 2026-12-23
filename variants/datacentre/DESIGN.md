@@ -41,31 +41,65 @@ Total pence per million tokens, batch 64, volume scenario:
 
 | model | tok/s/chip-equiv | bound | hw | energy | opex | total p/M |
 |---|---:|---|---:|---:|---:|---:|
-| 7B dense | 11,176 | KV | 0.97 | 0.14 | 0.24 | **1.36** |
-| 32B dense | 5,588 | KV | 1.94 | 0.28 | 0.49 | **2.72** |
-| 70B dense | 2,826 | compute | 3.84 | 0.56 | 0.96 | **5.37** |
-| MoE 70B total / 10B active | 7,451 | KV | 1.46 | 0.21 | 0.36 | **2.04** |
-| MoE 200B total / 20B active | 5,588 | KV | 1.94 | 0.28 | 0.49 | **2.72** |
+| 7B dense | 9,191 | HBM | 1.18 | 0.17 | 0.30 | **1.65** |
+| 32B dense | 3,741 | HBM | 2.90 | 0.43 | 0.73 | **4.06** |
+| 70B dense | 2,399 | HBM | 4.53 | 0.66 | 1.13 | **6.33** |
+| MoE 70B total / 10B active | 3,300 | HBM | 3.29 | 0.48 | 0.82 | **4.60** |
+| MoE 200B total / 20B active | 1,514 | HBM | 7.18 | 1.05 | 1.79 | **10.02** |
+
+Corrected basis (simulator validation applied 23 Dec 2026,
+SIMULATOR.md): weight streaming and KV re-reads share one HBM
+ceiling (traffic summed); MoE traffic is experts actually touched
+per step (64 experts, top-2, shared 25% of active, uniform routing
+headline; skew 0.8 gives MoE 70/10 ~3,660 tok/s, ~4.15p/M). The
+64/2/25% structure is simulator-modelled for MoE 70B/10B; applying
+it to MoE 200B/20B is a stated assumption, not simulator-validated.
+Decode-only: prefill not priced (prompt:output mix is the next
+slice). Efficiency 0.65 is the compute-ceiling assumption; achieved
+MAC efficiency at batch 64 is an HBM-bound output (~0.23 7B / 0.55
+70B), not lowered to fit.
 
 Three lessons, in order of strength:
 
-1. **Batch is the product.** 70B dense at batch 1 costs 187.6p/M
-   (weight-stream bound); batch 8, 23.5p/M; batch 64, 5.4p/M. Saturation
-   batch (weight streaming stops binding) is ~30–35 on these parameters:
-   `B* = MAC/s × eff × bytes/weight ÷ HBM BW`. Below B* you are buying
-   HBM bandwidth and wasting MACs; the scheduler's first job is to never
-   run there except for latency-critical traffic that pays for it.
-2. **KV re-reads are the second wall.** Past saturation, small/medium
-   models bind on KV: every sequence re-reads `context × KV bytes/position`
-   every token, and batch does not amortise it. 7B at 4k context caps at
-   11.2k tok/s/chip-equiv on 3 TB/s however large the batch; at 32k
-   context it is roughly 8× worse (RESULTS.md context table). KV
-   precision, GQA/MLA-style KV compression, SRAM-resident KV for hot
-   sequences, and prefix sharing are therefore first-class design
-   features, not afterthoughts.
+1. **Batch is the product.** 70B dense at batch 1 costs 191.0p/M
+   (HBM weight-stream bound); batch 8, 26.9p/M; batch 64, 6.33p/M;
+   batch 128 reaches the compute ceiling at 5.37p/M. The old
+   ~30-35 "saturation batch" was only the weight-stream/compute
+   crossover (`B* = MAC/s x eff x bytes/weight / HBM BW`), a
+   diagnostic: KV traffic shares the same HBM, so HBM keeps binding
+   well past it. Saturation batch properly defined (90% of the
+   asymptotic ceiling min(compute, HBM/(context x KV bytes))) is
+   125 (7B), 285 (32B), 73 (70B), 830 (MoE 70/10), 1777 (MoE
+   200/20) -- the MoE figures are asymptote-chasing, not a
+   scheduler recommendation; latency there is absurd for most
+   serving. Practical target cohort >=64, preferably 128 where
+   latency allows (gains 64->128: 7B +10%, 70B +18% to compute,
+   MoE 70/10 +32%, MoE 200/20 +47%, because touched-expert bytes
+   amortise). Below cohort ~64 you are buying HBM bandwidth and
+   wasting MACs; the scheduler's first job is to never run there
+   except for latency-critical traffic that pays for it. For MoE,
+   structural fixes (expert residency/replication, hot-expert
+   SRAM, fewer/larger experts) beat batch; not booked until
+   placement is simulated.
+2. **HBM is one wall with two loads; KV is the part batch cannot
+   amortise.** Weight streaming and KV re-reads draw on the same
+   3 TB/s and their times add -- treating them as independent
+   ceilings double-counted HBM (the 0.82-0.85x dense correction;
+   32B, where the two loads are comparable, corrected most, 0.67x).
+   Every sequence re-reads `context x KV bytes/position` every
+   token. 7B at 4k context asymptotes to 11.2k tok/s/chip-equiv
+   only as batch->infinity (9,191 at batch 64); at 32k context it
+   is 1,360 tok/s at batch 64 (RESULTS.md context table). KV
+   precision, GQA/MLA-style KV compression, SRAM-resident KV for
+   hot sequences, and prefix sharing are therefore first-class
+   design features, not afterthoughts. MoE expert touch is the
+   same wall from the other side: at batch 64 uniform top-2-of-64
+   touches ~87% of experts, 6.12x the active-parameter bytes
+   (0.44x the old headline tok/s; at batch 1 it reverses, 0.46x
+   active bytes).
 3. **Hardware amortisation dominates at wholesale power.** At 10p/kWh,
    energy is ~10% of total for 70B; capex + opex is ~90%. Utilisation
-   (30%→90% moves 70B from 12.0p/M to 4.3p/M) and capex per effective
+   (30%→90% moves 70B from 14.2p/M to 5.0p/M) and capex per effective
    TMAC/s matter more than pJ/MAC heroics until electricity is
    domestic-priced. Energy efficiency still sets rack density and how
    much compute a power-capped site can hold — it is a capacity lever
@@ -75,11 +109,13 @@ Reference points, honestly labelled:
 
 - **Cloud/Muse tokens ~1p/M** (Jeff: 2B tokens £18 = 0.9p/M, 19 Dec;
   500M £9 = 1.8p/M, 9 Dec). Token mix, model active size and subsidy are
-  unknown; it is a price, not a measured cost. On the volume scenario,
-  1p/M is in the neighbourhood of a 7B-class dense model or smaller-active
-  MoE; 70B dense lands at several p/M. Closing that gap for large dense
-  models needs capex, utilisation or efficiency beyond the scenario —
-  stated as the design target, not assumed away.
+  unknown; it is a price, not a measured cost. On the corrected
+  volume scenario at batch 64, ~1p/M is below even 7B dense
+  (1.65p/M) and needs batch ~256 plus high-volume capex (GBP6k,
+  batch 256 ~0.79p/M by scaling) or smaller-active models; 70B
+  dense lands at 6.33p/M. Closing that gap needs capex,
+  utilisation or efficiency beyond the scenario -- stated as the
+  design target, not assumed away.
 - **Mac Studio M5 Max 64GB ~28p/M single-stream** (estimate; reconciliation
   in RESULTS.md). Memory inputs (£3,799 whole unit, 106 tok/s, 140 W,
   5 years continuous 7B) give 31.9p/M at an assumed 25p/kWh, split
@@ -95,8 +131,11 @@ Reference points, honestly labelled:
   that order.
 - **GPU-class parametric scenarios** (not vendor prices/specs): £25k/0.7kW/
   250 TMAC/s, £45k/1.2kW/650 TMAC/s, £70k/2.0kW/1400 TMAC/s whole-system
-  shares land at 16.9 / 11.6 / 8.5p/M for 70B batch 64 on the same
-  economics — worse than the piranha volume scenario mainly through
+  shares land at 16.9 / 11.6 / 12.0p/M for 70B batch 64 on the same
+  economics and the same shared-HBM/MoE-touch physics (scenario C
+  is HBM-bound under the corrected model; A/B unchanged,
+  compute-bound there) -- worse than the piranha volume scenario
+  mainly through
   capex per effective TMAC/s and the 0.55 efficiency assumption. These
   rows exist to show which combinations land where; anyone with a real
   quote can drop it into the model.
@@ -156,8 +195,9 @@ name a datacentre:
   src64, dst32, stride/count, event id, expert id, batch, flags, aux64)
   is fetched in one wide SRAM read (`PDESC`) and issued to the cluster
   DMA/sequencer fabric. The FPGA slice implements this descriptor format
-  and a labelled controller stub (ring walk + event wait); the real F00
-  core drops in behind the same interface.
+  and a 16-bit microcoded controller sequencer (ring walk, program
+  stream, validation, watchdog, status/error; not a full CPU); a
+  real F00 core drops in behind the same interface.
 - **ISA extensions (proposed, encoding is a next slice):** `PDESC`
   (load+issue descriptor), `PDMA`, `PWAIT imm8` (event wait with timeout
   to watchdog interrupt — deadlock must fault, never hang a rack),
@@ -187,7 +227,7 @@ name a datacentre:
 
 Power/capex are whole-system shares per chip on the volume scenario;
 PUE/cooling in the economics, not the kW column. 70B dense batch-64
-throughput scales 2,826 tok/s/chip-equiv → ~362k tok/s/rack if
+throughput scales 2,399 tok/s/chip-equiv → ~307k tok/s/rack if
 interconnect does not bind (collectives budget below is the condition).
 
 ### Memory hierarchy: SRAM / HBM / host
@@ -199,9 +239,11 @@ interconnect does not bind (collectives budget below is the condition).
   MoE (85% usable) — residency is a latency/determinism/small-model
   play, not the default for large dense models.
 - **HBM per chip (parametric 3 TB/s):** streamed weights in batched mode,
-  KV cache bulk, expert cold storage. Batch ≥ saturation (~32) makes
-  HBM weight streaming reach the compute ceiling with far fewer chips
-  than residency; this is the default large-model regime.
+  KV cache bulk, expert cold storage -- one bandwidth shared by
+  weight streaming and KV re-reads. Cohort >=64 (preferably 128)
+  makes HBM streaming approach the compute/KV asymptote with far
+  fewer chips than residency; this is the default large-model
+  regime.
 - **Host DRAM/NVMe:** model loading, prefix-cache spill, checkpoint of
   KV for preemption. Never in the per-token path.
 - Placement policy is explicit and scheduler-owned: hot experts and
@@ -212,7 +254,9 @@ interconnect does not bind (collectives budget below is the condition).
 
 ### Batching-first scheduling
 
-- Continuous batching with a target cohort at or above saturation batch;
+- Continuous batching with a target cohort >=64, preferably 128
+  where latency allows (not the asymptote-chasing saturation
+  batch, especially for MoE);
   admission control holds requests briefly to form cohorts rather than
   running batch-4 steps at 4× the token cost, with a latency budget that
   bounds the hold. Latency-tier traffic pays batch-1 prices knowingly.
@@ -228,7 +272,8 @@ interconnect does not bind (collectives budget below is the condition).
 - **Speculative decoding:** a small draft model SRAM-resident on spare
   clusters (or a draft head), target verifies a tree of candidate tokens
   in one batched step. Modelled as a net factor (accepted tokens ÷ extra
-  compute): 1.3× moves 70B volume from 5.37 to ~4.1p/M; below 1.0× it
+  compute): 1.3x moves 70B volume batch 64 from 6.33 to ~4.9p/M;
+  below 1.0x it
   loses money and the scheduler must disable it per-workload based on
   measured acceptance, not hope.
 
@@ -244,10 +289,11 @@ interconnect does not bind (collectives budget below is the condition).
   dropping are explicit policy with quality accounting, never silent.
 - All-to-all activation exchange over mesh (intra-chip), electrical
   SerDes (intra-node/rack) and optical (inter-rack); shared-expert and
-  attention weights stay SRAM-resident. The cost model approximates MoE
-  weight traffic by active parameters; expert-touch overhead at large
-  batch (many experts touched per step) is a stated model caveat and a
-  simulator slice to quantify.
+  attention weights stay SRAM-resident. The cost model charges MoE
+  weight traffic by experts actually touched per step (expected
+  touch fraction; simulator-validated for 70B/10B). Expert
+  residency/replication gains are not booked until placement is
+  simulated.
 
 ### Interconnect: electrical inside, optical between
 
@@ -258,8 +304,8 @@ and prefill↔decode KV transfer: optical, because copper reach/power at
 pod scale is the wrong physics; optical also decouples pool placement
 from rack adjacency. Collectives budget: activation all-reduce traffic
 per token is `layers × hidden × bytes` order (70B: 80×8192×1B FP8 ≈
-0.66 MB/token if reduced every layer); at 2,826 tok/s/chip-equiv that is
-~1.9 GB/s per chip-equiv of reduction traffic — trivial against a
+0.66 MB/token if reduced every layer); at 2,399 tok/s/chip-equiv that is
+~1.6 GB/s per chip-equiv of reduction traffic — trivial against a
 200 GB/s-class link, provided tensor-parallel degree is kept inside the
 rack and pipeline parallelism crosses racks. The model has a comms
 ceiling term; it does not bind on these parameters, and the design rule
@@ -322,9 +368,9 @@ Jeff: prototype that on FPGA. Implemented in `../../shared/` +
   with 64-bit src addressing, activation broadcast, sum/max reduction
   tree, barrier+epoch, mesh skid buffer, MoE expert placement table,
   prefill/decode + weight-stationary mode and KV-base registers),
-  `f00_cluster_ctrl_stub.v` (labelled stub: descriptor ring walk, wide
-  descriptor load, event wait; proposed ISA extensions documented, not
-  a CPU), `tang_nano_top.v` / `tang_mega_top` (synthesis tops, abstract
+  `f00_cluster_ctrl.v` (microcoded sequencer: ring walk, program
+  stream, validation, timeout, status/error; not a full F00 CPU)
+  + `piranha_layer_seq.v` (layer-slice descriptor program), `tang_nano_top.v` / `tang_mega_top` (synthesis tops, abstract
   host pins).
 - **Arithmetic, labelled:** FP4 E2M1 × FP8 E4M3 decoded to fixed-point
   integers (×2 / ×32 saturating, truncating subnormal, NaN→0), int32
@@ -334,7 +380,7 @@ Jeff: prototype that on FPGA. Implemented in `../../shared/` +
   cycle model exactly and generates `tb/vectors.vh`; `tb/tb_cluster.v`
   is self-checking (DMA load, GEMV batch-2 vs golden, reduction sum/max,
   defect-tile disable + excluded reduction, event-wait run, MoE expert
-  placement, KV/mode registers, mesh pass-through, controller-stub ring
+  placement, KV/mode registers, mesh pass-through, controller ring
   walk). Simulation result: **TB PASS**, RUN descriptor 15 cycles for
   K=64/batch=2/4 tiles (tile model 10 = 1 prime + 8 MAC + 1 done, +5
   cluster overhead), barrier epoch correct. Icarus Verilog simulation
@@ -373,8 +419,9 @@ Jeff: prototype that on FPGA. Implemented in `../../shared/` +
 - **Quantisation quality:** FP4 weights are Q4-class (~11–15% weight
   rel-RMSE synthetic, cosine ~0.99 from the simulator slice); real-model
   perplexity vs FP8/BF16 at datacentre batch is unmeasured. If quality
-  forces FP8 weights, weight traffic doubles and saturation batch
-  doubles; compute-bound p/M roughly doubles if MAC rate halves.
+  forces FP8 weights, weight traffic doubles and the
+  weight-stream crossover/saturation batch roughly double;
+  compute-bound p/M roughly doubles if MAC rate halves.
 - **Software is the product:** scheduler, cohort formation, placement,
   compiler/kernel library, quantisation toolchain. Budget more than RTL.
 - **Interconnect/collectives at pod scale**, optical cost/power, and
@@ -386,10 +433,13 @@ Jeff: prototype that on FPGA. Implemented in `../../shared/` +
 
 ## Next slices (in order)
 
-1. **Simulator slice:** cycle-level cluster/chip simulator with MoE
-   expert-touch traffic, KV traffic at context, cohort scheduler in the
-   loop; validate efficiency and saturation-batch assumptions; feed
-   measured efficiency back into `token_cost_model.py`.
+1. **Prefill-pricing slice:** prompt:output mix input to
+   `token_cost_model.py` so prefill MACs are priced explicitly
+   (decode-only basis until then; SIMULATOR.md workload runs show
+   the size). Simulator validation itself is done and its
+   shared-HBM / MoE-touch / saturation corrections are applied;
+   next simulator work is expert placement/residency policy, whose
+   gains are not booked until simulated.
 2. **FPGA board slice:** Tang Mega 138K cluster scaling + DDR3 weight
    streaming, host interface, Gowin PnR (needs Jeff/board), pinout +
    host link, measured LUT/FF/BRAM/DSP/Fmax, GEMV cycle counts on
@@ -400,7 +450,8 @@ Jeff: prototype that on FPGA. Implemented in `../../shared/` +
    assumption (estimates labelled, no foundry claims).
 4. **Cluster ISA slice:** freeze F00 extension encodings, descriptor
    format v1, event/barrier semantics, fault model; replace controller
-   stub with real F00-class core behind the same interface; formal/
+   microcoded sequencer with a real F00 core behind the same
+   interface; formal/
    differential tests on descriptor bounds checking.
 5. **Memory slice:** HBM controller interface model, SRAM/HBM placement
    policy experiments, KV compression quality study.

@@ -10,10 +10,15 @@ configs and the board-day checklist live in
 rtl/piranha_board_top.v        stage-0 bring-up top: clk50 rst_n
                                uart_rx uart_tx led[3:0]; UART
                                banner+echo, heartbeat/activity LEDs.
-rtl/piranha_stage1_top.v       stage-1 full host/cluster design
-                               behind the same pins, DDR/SD tied
-                               off; NTILE 1/2/4/8 tops for fallback.
+rtl/piranha_stage1_top.v       stage-1 full host/cluster/layer/
+                               vector design behind the same pins;
+                               DDR IF on 32 KiB on-chip SRAM
+                               (ddr_sram), SD tied off; NTILE
+                               1/2/4/8 tops for fallback (board
+                               NTILE<=8, wide mask is cluster-level)
 tb/tb_piranha_board_top.v      self-checking testbench (Icarus)
+tb/tb_stage1_layer.v           end-to-end LAYER slice through
+                               stage-1 top over UART (Icarus)
 constraints/tang_mega_138k.cst evidenced balls only; SD/DDR are
                                commented TODO sections, no invented
                                pins

@@ -21,5 +21,8 @@ run host_proto $B/crc32_byte.v $B/sync_fifo.v $B/host_proto.v \
                $B/board_ctrl.v $B/desc_queue.v
 run desc_ddr   $B/sync_fifo.v $B/desc_queue.v $B/ddr_adapter.v
 run sd_spi     $B/sd_spi_host.v
-run board_top  $SHARED/piranha_tile.v $SHARED/piranha_cluster.v $B/*.v
+run board_top  $SHARED/piranha_tile.v $SHARED/piranha_cluster.v \
+               $SHARED/f00_cluster_ctrl.v $SHARED/piranha_layer_seq.v \
+               $SHARED/piranha_vec_lut.v $SHARED/piranha_vector_unit.v \
+               $B/*.v
 exit $fail

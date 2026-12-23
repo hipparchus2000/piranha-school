@@ -12,8 +12,8 @@
 #                   fifth character). There is no default on purpose:
 #                   B and C bitstreams are not assumed interchangeable.
 #   STAGE           all (default) | syn | pnr
-#   DESIGN          bringup (default) | stage1 (full host/cluster,
-#                   DDR/SD tied off, same physical pins)
+#   DESIGN          bringup (default) | stage1 (full host/cluster/
+#                   layer/vector, SRAM DDR IF, SD tied off, same pins)
 #   NTILE           stage1 only: 1|2|4|8 (default 8, fallback ladder)
 #   PLACE_OPTION    default 2    ROUTE_OPTION default 1
 #   CLOCK_ROUTE_ORDER default 1  (pcie_dma_demo timing settings;
@@ -97,6 +97,10 @@ if {$design eq "stage1"} {
     set fpga_dir [file dirname $board_dir]
     set repo_dir [file dirname [file dirname [file dirname $fpga_dir]]]
     foreach f {shared/rtl/piranha_tile.v shared/rtl/piranha_cluster.v
+               shared/rtl/f00_cluster_ctrl.v
+               shared/rtl/piranha_layer_seq.v
+               shared/rtl/piranha_vec_lut.v
+               shared/rtl/piranha_vector_unit.v
                variants/local/fpga/rtl/board/reset_sync.v
                variants/local/fpga/rtl/board/crc32_byte.v
                variants/local/fpga/rtl/board/uart.v
@@ -105,6 +109,7 @@ if {$design eq "stage1"} {
                variants/local/fpga/rtl/board/board_ctrl.v
                variants/local/fpga/rtl/board/desc_queue.v
                variants/local/fpga/rtl/board/ddr_adapter.v
+               variants/local/fpga/rtl/board/ddr_sram.v
                variants/local/fpga/rtl/board/sd_spi_host.v
                variants/local/fpga/rtl/board/tang_mega_board_top.v
                variants/local/fpga/board/rtl/piranha_stage1_top.v} {

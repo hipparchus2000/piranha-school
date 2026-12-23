@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Discrete cohort/queue simulator validating token_cost_model.py.
 
-The analytic model (``token_cost_model.py``) prices tokens from five
-independent ceilings -- compute, weight streaming, KV re-reads, comms,
-latency -- at an assumed achieved efficiency (0.65) and a chosen
-batch. This simulator exists to test those assumptions, not to repeat
+The analytic model (``token_cost_model.py``) prices tokens from
+ceilings -- compute, one shared-HBM ceiling (weight streaming plus
+KV re-reads, traffic summed), comms, latency -- at an assumed
+achieved efficiency (0.65) and a chosen batch. (Pre-23-Dec-2026 it
+used independent weight/KV ceilings and active-parameter MoE traffic;
+this simulator's findings corrected both, and the corrections are
+now applied in the analytic model.) This simulator exists to test
+those assumptions, not to repeat
 them: it runs a seeded workload of requests through a continuous-
 batching cohort scheduler on one accelerator-equivalent, charging each
 decode step for the resources it actually uses, and reports where the
@@ -18,14 +22,17 @@ What the simulator adds over the analytic model:
   the cohort underfills and throughput is arrival-limited, however
   good the silicon; an admission hold trades latency for fill.
 * **Shared HBM.** Weight streaming and KV re-reads draw on the same
-  HBM bandwidth, so their times ADD. The analytic model takes the max
-  of two independent ceilings, which double-counts HBM when both are
-  significant. ``shared_hbm=False`` reproduces the analytic
-  assumption so the size of the correction is measurable.
+  HBM bandwidth, so their times ADD. The pre-correction analytic
+  model took the max of two independent ceilings, which
+  double-counted HBM when both are significant; the analytic model
+  now sums the traffic too. ``shared_hbm=False`` reproduces the
+  pre-correction assumption so the size of the correction stays
+  measurable.
 * **MoE expert touch and imbalance.** Per step, tokens route to
   experts (seeded, with a popularity skew). Weight bytes charged are
   the experts actually touched -- which grows with batch towards all
-  experts, unlike the analytic active-parameter approximation -- and
+  experts (the analytic model now charges the expected touched
+  fraction the same way) -- and
   expert compute is charged at the slowest expert's load (expert
   parallelism waits for the straggler), not the mean.
 * **Context growth.** KV and attention are charged at each sequence's
@@ -57,7 +64,8 @@ import math
 import random
 from dataclasses import dataclass, replace
 
-from token_cost_model import MODELS, VOLUME_SCENARIOS, Model, System, ceilings
+from token_cost_model import (MODELS, VOLUME_SCENARIOS, Model, System,
+                              binding_ceilings, ceilings)
 
 MAX_STEPS_GUARD = 2_000_000
 
@@ -76,7 +84,9 @@ def _check(name, value, lo, hi, *, integer=False, lo_inclusive=True):
 
 @dataclass(frozen=True)
 class MoeSpec:
-    """MoE structure the analytic Model does not carry. Expert weight
+    """MoE structure, mirroring the analytic Model's expert fields
+    (the simulator routes stochastically; the analytic model charges
+    the expected touch fraction). Expert weight
     bytes are derived from the analytic model's total/active params:
     shared (attention + shared expert) params are always touched;
     routed expert params are split over ``num_experts``."""
@@ -504,12 +514,13 @@ def analytic_comparison(cfg: SimConfig, workload: Workload) -> dict:
     simulator applies under this workload."""
     sim = simulate(cfg, workload)
     c = ceilings(cfg.model, cfg.system, cfg.max_batch)
-    analytic = min(c.values())
+    binding = binding_ceilings(c)   # *_only entries are diagnostics
+    analytic = min(binding.values())
     return {
         "sim": sim,
         "analytic_ceilings": c,
         "analytic_tok_per_s": analytic,
-        "analytic_bound": min(c, key=c.get),
+        "analytic_bound": min(binding, key=binding.get),
         "sim_over_analytic": sim["decode_tok_per_s"] / analytic,
         "sim_busy_over_analytic": sim["decode_tok_per_s_busy"] / analytic,
     }

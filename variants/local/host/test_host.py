@@ -79,5 +79,37 @@ class TestPayloads(unittest.TestCase):
         self.assertEqual(h.parse_reply(0xFF, bytes([3, 8]))["error"], "timeout")
 
 
+    def test_layer_vec_payloads_and_replies(self):
+        pay = h.p_layer(0b11, 4, batch=1, position=3, w_src=0,
+                        act_src=4096, kv_base=8192)
+        self.assertEqual(len(pay), 22)
+        mask, k, batch, pos, expert = struct.unpack_from("<IHBHB", pay)
+        self.assertEqual((mask, k, batch, pos, expert), (3, 4, 1, 3, 0))
+        self.assertEqual(struct.unpack_from("<III", pay, 10),
+                         (0, 4096, 8192))
+        for bad in (lambda: h.p_layer(0, 4), lambda: h.p_layer(1, 0),
+                    lambda: h.p_layer(1, 4, batch=9),
+                    lambda: h.p_vec_load(3, 0, [0] * 4),
+                    lambda: h.p_vec_load(0, 63, [0] * 8),
+                    lambda: h.p_vec_load(0, 0, [0] * 3),
+                    lambda: h.p_vec_read(0, 62, 3)):
+            with self.assertRaises(ValueError):
+                bad()
+        self.assertEqual(len(h.p_vec_load(1, 0, [1024] * 64)), 3 + 128)
+        d = h.parse_reply(0x8C, struct.pack("<BBHHiHI", 0, 0, 33, 8,
+                                            8192, 9, 0xDEADBEEF))
+        self.assertEqual((d["layer_status"], d["layer_steps"],
+                          d["vec_ops"], d["reduce"]), (0, 33, 8, 8192))
+        d = h.parse_reply(0x8E, struct.pack("<BH4h", 0, 2, 1, -2, 3, -4))
+        self.assertEqual(d["elements"], [1, -2, 3, -4])
+        status40 = bytes(24) + bytes([0b0101, 0, 6, 6]) \
+            + struct.pack("<HHHHI", 33, 33, 33, 8, 12345)
+        d = h.parse_reply(0x82, status40)
+        self.assertTrue(d["layer_busy"] and d["layer_err"])
+        self.assertEqual((d["layer_steps"], d["vec_ops"]), (33, 8))
+        self.assertEqual(h.parse_reply(0xFF, bytes([12, 13]))["error"],
+                         "busy")
+
+
 if __name__ == "__main__":
     unittest.main()

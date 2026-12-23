@@ -14,7 +14,8 @@ import unittest
 from dataclasses import replace
 
 import simulator as sim
-from token_cost_model import MODELS, VOLUME_SCENARIOS, ceilings
+from token_cost_model import (MODELS, VOLUME_SCENARIOS,
+                              binding_ceilings, ceilings)
 
 SMALL = sim.Workload(n_requests=128, arrival_rate=10_000.0,
                      prompt_tokens=3840, output_tokens=128)
@@ -23,8 +24,8 @@ STEADY7 = sim.dense_cfg(0, charge_prefill=False)
 
 class TestAnalyticConvergence(unittest.TestCase):
     """When every analytic assumption is forced to hold -- full cohort,
-    fixed context, no prefill charge, HBM ceilings independent
-    (shared_hbm=False), inner efficiency = analytic 0.65 -- the
+    fixed context, no prefill charge, shared HBM (the corrected
+    analytic basis), inner efficiency = analytic 0.65 -- the
     simulator must reproduce the analytic ceiling. This is the
     validation anchor: divergence elsewhere is then attributable to
     the named assumption, not simulator error."""
@@ -32,7 +33,7 @@ class TestAnalyticConvergence(unittest.TestCase):
     def test_converges_to_analytic_when_assumptions_hold(self):
         for idx in (0, 2):
             cfg = sim.dense_cfg(idx, charge_prefill=False,
-                                shared_hbm=False, inner_efficiency=0.65,
+                                shared_hbm=True, inner_efficiency=0.65,
                                 context_cap=4096)
             r = sim.analytic_comparison(cfg, SMALL)
             self.assertAlmostEqual(r["sim_over_analytic"], 1.0, delta=0.05,
@@ -40,8 +41,10 @@ class TestAnalyticConvergence(unittest.TestCase):
 
     def test_shared_hbm_is_a_real_correction(self):
         # Weight streaming + KV re-reads share one HBM: times add.
-        # At batch 64 both are significant for 7B and 70B, so the
-        # analytic max-of-ceilings is optimistic by a stated factor.
+        # At batch 64 both are significant for 7B and 70B. The
+        # pre-correction analytic max-of-ceilings was optimistic by
+        # 0.82-0.85x; the corrected analytic model now agrees with
+        # the simulator (9,191 vs sim 9,187 tok/s steady-state).
         for idx in (0, 2):
             shared = sim.simulate(
                 sim.dense_cfg(idx, charge_prefill=False), SMALL)
@@ -51,8 +54,9 @@ class TestAnalyticConvergence(unittest.TestCase):
             self.assertLess(shared["decode_tok_per_s"],
                             indep["decode_tok_per_s"])
         r = sim.analytic_comparison(STEADY7, SMALL)
-        self.assertLess(r["sim_over_analytic"], 0.9)   # ~0.82 measured
-        self.assertEqual(r["analytic_bound"], "kv")
+        self.assertGreater(r["sim_over_analytic"], 0.9)
+        self.assertLess(r["sim_over_analytic"], 1.1)
+        self.assertEqual(r["analytic_bound"], "hbm")
 
     def test_step_time_shared_vs_independent(self):
         rng = random.Random(1)
@@ -168,11 +172,17 @@ class TestMoe(unittest.TestCase):
                         mean(uni, "expert_imbalance"))
         self.assertGreaterEqual(mean(uni, "imbalance"), 1.0)
 
-    def test_moe_sim_below_analytic_at_batch64(self):
+    def test_moe_sim_matches_corrected_analytic_at_batch64(self):
+        # Analytic now charges expected expert touch (uniform
+        # headline 3,300 tok/s); sim with skew 0.8 touches fewer
+        # experts (~3,645), so sim/analytic is ~1.1, not the
+        # pre-correction 0.49.
         r = sim.analytic_comparison(
             sim.moe_cfg(moe=sim.MoeSpec(skew=0.8), charge_prefill=False),
             SMALL)
-        self.assertLess(r["sim_over_analytic"], 0.65)
+        self.assertGreater(r["sim_over_analytic"], 0.9)
+        self.assertLess(r["sim_over_analytic"], 1.3)
+        self.assertEqual(r["analytic_bound"], "hbm")
         self.assertIsNotNone(r["sim"]["mean_touch_fraction"])
         self.assertGreater(r["sim"]["mean_touch_fraction"], 0.5)
 
@@ -283,11 +293,11 @@ class TestBoundaries(unittest.TestCase):
             self.assertGreater(r["makespan_s"], 0)
             self.assertLessEqual(r["mean_batch"], cfg.max_batch + 1e-9)
 
-    def test_analytic_ceilings_unchanged(self):
-        # Guard: simulator work must not have altered the analytic
-        # model's headline ceilings.
+    def test_analytic_ceilings_corrected(self):
+        # Guard: corrected analytic headline (shared HBM), 7B batch 64.
         c = ceilings(MODELS[0], VOLUME_SCENARIOS[1], 64)
-        self.assertAlmostEqual(min(c.values()), 11176, delta=5)
+        self.assertAlmostEqual(min(binding_ceilings(c).values()),
+                               9191, delta=10)
 
 
 if __name__ == "__main__":

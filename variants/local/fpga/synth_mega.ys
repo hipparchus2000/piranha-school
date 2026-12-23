@@ -7,7 +7,7 @@
 # mapping. Synthesis only: no PnR, no Fmax, no hardware claim.
 read_verilog -lib +/gowin/cells_sim.v
 read_verilog -lib +/gowin/cells_xtra.v
-read_verilog ../../../shared/rtl/piranha_tile.v ../../../shared/rtl/piranha_cluster.v ../../../shared/rtl/f00_cluster_ctrl_stub.v rtl/tang_tops.v
+read_verilog ../../../shared/rtl/piranha_tile.v ../../../shared/rtl/piranha_cluster.v ../../../shared/rtl/f00_cluster_ctrl.v ../../../shared/rtl/piranha_layer_seq.v ../../../shared/rtl/piranha_vec_lut.v ../../../shared/rtl/piranha_vector_unit.v rtl/tang_tops.v
 hierarchy -check -top tang_mega_top
 proc
 flatten

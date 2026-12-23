@@ -1,4 +1,4 @@
-// Self-checking testbench: piranha cluster + F00 controller stub.
+// Self-checking testbench: piranha cluster + F00-class controller.
 // Vectors/expected values from ../golden.py (tb/vectors.vh).
 // Run: make sim   (iverilog)   -- simulation only, no hardware claim.
 `timescale 1ns/1ps
@@ -7,16 +7,19 @@ module tb_cluster;
     reg clk = 0, rst = 1;
     always #5 clk = ~clk;
 
-    // descriptor port mux: TB direct vs controller stub ring walk
-    reg         use_stub = 0;
+    // descriptor port mux: TB direct vs controller ring walk
+    reg         use_ctrl = 0;
     reg         tb_desc_valid = 0;
     reg [255:0] tb_desc = 0;
-    wire        stub_desc_valid;
-    wire [255:0] stub_desc;
-    wire        desc_valid = use_stub ? stub_desc_valid : tb_desc_valid;
-    wire [255:0] desc      = use_stub ? stub_desc : tb_desc;
-    wire        desc_ready, desc_done;
-    wire [7:0]  desc_event;
+    wire        ctrl_desc_valid;
+    wire [255:0] ctrl_desc;
+    wire        desc_valid = use_ctrl ? ctrl_desc_valid : tb_desc_valid;
+    wire [255:0] desc      = use_ctrl ? ctrl_desc : tb_desc;
+    wire        desc_ready, desc_done, desc_error;
+    wire [7:0]  desc_event, desc_err_code;
+    wire [7:0]  vec_stage;
+    wire [15:0] vec_count;
+    wire [31:0] vec_checksum;
 
     wire        mem_req_valid;
     wire [63:0] mem_req_addr;
@@ -29,7 +32,8 @@ module tb_cluster;
     wire [15:0] barrier_epoch;
     wire        barrier_done;
     wire signed [31:0] reduce_result;
-    reg [2:0]   acc_tile_sel = 0, acc_batch_sel = 0;
+    reg [4:0]   acc_tile_sel = 0;
+    reg [2:0]   acc_batch_sel = 0;
     wire signed [31:0] acc_out;
 
     reg         mesh_in_valid = 0;
@@ -46,6 +50,7 @@ module tb_cluster;
         .clk(clk), .rst(rst),
         .desc_valid(desc_valid), .desc_ready(desc_ready), .desc(desc),
         .desc_done(desc_done), .desc_event(desc_event),
+        .desc_error(desc_error), .desc_err_code(desc_err_code),
         .mem_req_valid(mem_req_valid), .mem_req_ready(1'b1),
         .mem_req_addr(mem_req_addr),
         .mem_rsp_valid(mem_rsp_valid), .mem_rsp_data(mem_rsp_data),
@@ -58,21 +63,35 @@ module tb_cluster;
         .mesh_in_data(mesh_in_data),
         .mesh_out_valid(mesh_out_valid), .mesh_out_ready(mesh_out_ready),
         .mesh_out_data(mesh_out_data),
+        .vec_stage(vec_stage), .vec_count(vec_count),
+        .vec_checksum(vec_checksum),
         .mode_prefill(mode_prefill), .mode_weight_stationary(mode_ws),
         .kv_base(kv_base), .active_expert(active_expert)
     );
 
-    // controller stub + ring
-    reg         stub_start = 0;
-    wire        stub_busy, stub_irq;
-    wire [3:0]  ring_addr;
+    // F00-class controller + descriptor ring
+    reg         ctrl_start = 0;
+    wire        ctrl_busy, ctrl_irq, ctrl_irq_err;
+    wire [15:0] ring_addr;
     reg [255:0] ring_mem [0:15];
-    f00_cluster_ctrl_stub stub (
-        .clk(clk), .rst(rst), .start(stub_start), .ring_count(4'd2),
-        .busy(stub_busy), .irq_done(stub_irq),
-        .ring_addr(ring_addr), .ring_data(ring_mem[ring_addr]),
-        .desc_valid(stub_desc_valid), .desc_ready(desc_ready),
-        .desc(stub_desc), .desc_done(desc_done), .desc_event(desc_event)
+    wire [15:0] ctrl_status, ctrl_issued, ctrl_completed;
+    wire [7:0]  ctrl_error;
+    f00_cluster_ctrl #(.NTILE(4), .RING_DEPTH(16)) ctrl (
+        .clk(clk), .rst(rst),
+        .start_ring(ctrl_start), .ring_count(16'd2),
+        .start_prog(1'b0), .abort_req(1'b0), .clear_error(1'b0),
+        .timeout_cfg(32'b0),
+        .busy(ctrl_busy), .irq_done(ctrl_irq), .irq_error(ctrl_irq_err),
+        .ring_addr(ring_addr), .ring_data(ring_mem[ring_addr[3:0]]),
+        .prog_valid(1'b0), .prog_ready(), .prog_desc(256'b0),
+        .prog_last(1'b0), .prog_done(), .prog_abort(),
+        .desc_valid(ctrl_desc_valid), .desc_ready(desc_ready),
+        .desc(ctrl_desc), .desc_done(desc_done), .desc_event(desc_event),
+        .desc_error(desc_error), .desc_err_code(desc_err_code),
+        .status(ctrl_status), .error_code(ctrl_error), .cluster_err(),
+        .error_index(), .prog_index(),
+        .issued_count(ctrl_issued), .completed_count(ctrl_completed),
+        .last_op(), .last_event()
     );
 
     // host memory model: 1-cycle read latency
@@ -205,6 +224,11 @@ module tb_cluster;
         send_desc(mkdesc(8'd5, 8'h0F, 16'd0, 32'd0, 64'd0,
                          8'd4, 8'd0, 8'd1, 8'd0, 64'b0));
         check32("reduce sum batch0", reduce_result, EXP_RED_SUM_0);
+        // pipelined reduction latency: 3+ceil(log2(NTILE))=5 at NTILE=4
+        if (cycles != 5) begin
+            errors = errors + 1;
+            $display("FAIL REDUCE latency cycles=%0d exp 5", cycles);
+        end
         send_desc(mkdesc(8'd5, 8'h0F, 16'd0, 32'd0, 64'd0,
                          8'd4, 8'd0, 8'd1, 8'd16, 64'b0));
         check32("reduce max batch0", reduce_result, EXP_RED_MAX_0);
@@ -258,25 +282,80 @@ module tb_cluster;
         end else $display("ok   mesh pass-through");
         @(negedge clk); mesh_out_ready = 0;
 
-        // controller stub ring walk: BARRIER then REDUCE sum
+        // controller ring walk: BARRIER then REDUCE sum
         ring_mem[0] = mkdesc(8'd4, 8'h0F, 16'd0, 32'd0, 64'd0,
                              8'd20, 8'd0, 8'd1, 8'd0, 64'b0);
         ring_mem[1] = mkdesc(8'd5, 8'h0F, 16'd0, 32'd0, 64'd0,
                              8'd21, 8'd0, 8'd1, 8'd0, 64'b0);
-        @(negedge clk); use_stub = 1; stub_start = 1;
-        @(negedge clk); stub_start = 0;
+        @(negedge clk); use_ctrl = 1; ctrl_start = 1;
+        @(negedge clk); ctrl_start = 0;
         cycles = 0;
-        while (!stub_irq && cycles < 10000) begin
+        while (!ctrl_irq && cycles < 10000) begin
             @(posedge clk); #1; cycles = cycles + 1;
         end
         if (cycles >= 10000) begin
-            errors = errors + 1; $display("FAIL stub ring timeout");
+            errors = errors + 1; $display("FAIL ctrl ring timeout");
         end else begin
-            $display("ok   stub ring walk in %0d cycles, epoch=%0d",
+            $display("ok   ctrl ring walk in %0d cycles, epoch=%0d",
                      cycles, barrier_epoch);
-            check32("reduce via stub", reduce_result, EXP_RED_SUM_0);
+            check32("reduce via ctrl", reduce_result, EXP_RED_SUM_0);
         end
-        use_stub = 0;
+        use_ctrl = 0;
+
+        if (ctrl_error !== 8'b0 || ctrl_issued !== 16'd2 ||
+            ctrl_completed !== 16'd2) begin
+            errors = errors + 1;
+            $display("FAIL ctrl counters err=%0d issued=%0d completed=%0d",
+                     ctrl_error, ctrl_issued, ctrl_completed);
+        end else $display("ok   ctrl issued/completed = 2/2, no error");
+
+        // REDUCE respects descriptor mask (tiles 0,1 only)
+        acc_batch_sel = 0;
+        send_desc(mkdesc(8'd5, 8'h03, 16'd0, 32'd0, 64'd0,
+                         8'd22, 8'd0, 8'd1, 8'd0, 64'b0));
+        check32("reduce mask 0x03", reduce_result,
+                EXP_ACC_0_0 + EXP_ACC_1_0);
+
+        // VEC stage sequencing + checksum (stage1 variant0 param64)
+        send_desc(mkdesc(8'd7, 8'h0F, 16'd0, 32'd0, 64'd0,
+                         8'd23, 8'd0, 8'd1, 8'd0,
+                         {32'b0, 16'd64, 8'd0, 8'd1}));
+        if (vec_stage !== 8'd1 || vec_count !== 16'd1 ||
+            vec_checksum !== 32'd65) begin
+            errors = errors + 1;
+            $display("FAIL vec stage=%0d count=%0d cksum=%0d",
+                     vec_stage, vec_count, vec_checksum);
+        end else $display("ok   VEC RMSNorm sequenced, checksum=65");
+
+        // unknown op completes with desc_error (queue drains)
+        send_desc(mkdesc(8'h40, 8'h0F, 16'd0, 32'd0, 64'd0,
+                         8'd24, 8'd0, 8'd1, 8'd0, 64'b0));
+        if (!desc_error || desc_err_code !== 8'd1) begin
+            errors = errors + 1;
+            $display("FAIL unknown op error pulse code=%0d",
+                     desc_err_code);
+        end else $display("ok   unknown op desc_error code=1");
+
+        // bad VEC stage / bad CFG id fault codes
+        send_desc(mkdesc(8'd7, 8'h0F, 16'd0, 32'd0, 64'd0,
+                         8'd25, 8'd0, 8'd1, 8'd0, 64'd9));
+        if (!desc_error || desc_err_code !== 8'd3) begin
+            errors = errors + 1; $display("FAIL bad VEC stage code");
+        end else $display("ok   bad VEC stage desc_error code=3");
+        send_desc(mkdesc(8'd6, 8'h0F, 16'd0, 32'd0, 64'd0,
+                         8'd26, 8'd0, 8'd1, 8'd0, 64'd9));
+        if (!desc_error || desc_err_code !== 8'd2) begin
+            errors = errors + 1; $display("FAIL bad CFG id code");
+        end else $display("ok   bad CFG id desc_error code=2");
+
+        // boundary: zero-length DMA and zero-chunk RUN complete;
+        // RUN k=0 clears accumulators
+        send_desc(mkdesc(8'd1, 8'h0F, 16'd0, 32'd0, 64'd0,
+                         8'd27, 8'd0, 8'd1, 8'd0, 64'b0));
+        send_desc(mkdesc(8'd3, 8'h0F, 16'd0, 32'd0, 64'd0,
+                         8'd28, 8'd0, 8'd1, 8'd0, 64'b0));
+        acc_tile_sel = 0; #1;
+        check32("acc after RUN k=0", acc_out, 32'sd0);
 
         if (errors == 0) $display("TB PASS (0 errors)");
         else             $display("TB FAIL (%0d errors)", errors);

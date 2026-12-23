@@ -18,10 +18,21 @@ variant directories instead of growing flags here.
   (64-bit src), activation broadcast, sum/max reduction tree, barrier
   + epoch, mesh skid buffer, MoE expert placement table, mode/KV
   registers, defect mask.
-- `rtl/f00_cluster_ctrl_stub.v` — labelled stub for the one F00-class
-  controller per cluster (ring walk, wide descriptor load, event wait).
-- `golden.py` / `test_golden.py` — host golden model mirroring RTL
-  arithmetic and cycle counts; boundary tests.
+- `rtl/f00_cluster_ctrl.v` — one F00-class controller per cluster:
+  16-bit microcoded descriptor sequencer (ring walk + program stream,
+  validation, watchdog timeout, status/error), honestly not a full
+  F00 CPU. `rtl/piranha_layer_seq.v` — layer-slice descriptor
+  program (RMSNorm→QKV→RoPE→KV→attention→O→residual→MLP) driving
+  the controller's program port; VEC stages sequence vector ops,
+  MAC stages execute on tiles.
+- `rtl/piranha_vector_unit.v` (+ generated `piranha_vec_lut.v`) —
+  Q6.10 fixed-point vector unit, 4 lanes, A/B/C scratch:
+  RMSNorm, RoPE, softmax, SiLU/SwiGLU, residual, KV-append
+  addressing. Board descriptor mux starts it on OP_VEC and holds
+  completion until it finishes.
+- `golden.py` / `test_golden.py` / `test_vector.py` — host golden
+  model mirroring RTL arithmetic (incl. bit-exact `vec_*`) and
+  cycle counts; boundary + seeded-random tolerance tests.
 - `tb/` — self-checking testbench + generated vectors. Run via
   `../variants/local/fpga/Makefile` (`make sim`) or directly with
   iverilog from the repo root.

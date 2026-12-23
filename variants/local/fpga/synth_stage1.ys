@@ -1,11 +1,11 @@
 # Yosys Gowin-target synthesis for piranha_stage1_top (full host/
-# cluster design, DDR/SD tied off). Manual stages minus synth_gowin's
+# cluster/layer/vector design, SRAM-backed DDR IF, SD tied off). Manual stages minus synth_gowin's
 # SAT SHARE (see synth_mega.ys). NTILE set by chparam below; edit the
 # number for the 1/2/4/8 fallback ladder. Synthesis only: no PnR,
 # no Fmax, no fit claim. Run from variants/local/fpga/.
 read_verilog -lib +/gowin/cells_sim.v
 read_verilog -lib +/gowin/cells_xtra.v
-read_verilog ../../../shared/rtl/piranha_tile.v ../../../shared/rtl/piranha_cluster.v rtl/board/reset_sync.v rtl/board/crc32_byte.v rtl/board/uart.v rtl/board/sync_fifo.v rtl/board/host_proto.v rtl/board/board_ctrl.v rtl/board/desc_queue.v rtl/board/ddr_adapter.v rtl/board/sd_spi_host.v rtl/board/tang_mega_board_top.v board/rtl/piranha_stage1_top.v
+read_verilog ../../../shared/rtl/piranha_tile.v ../../../shared/rtl/piranha_cluster.v ../../../shared/rtl/f00_cluster_ctrl.v ../../../shared/rtl/piranha_layer_seq.v ../../../shared/rtl/piranha_vec_lut.v ../../../shared/rtl/piranha_vector_unit.v rtl/board/reset_sync.v rtl/board/crc32_byte.v rtl/board/uart.v rtl/board/sync_fifo.v rtl/board/host_proto.v rtl/board/board_ctrl.v rtl/board/desc_queue.v rtl/board/ddr_adapter.v rtl/board/ddr_sram.v rtl/board/sd_spi_host.v rtl/board/tang_mega_board_top.v board/rtl/piranha_stage1_top.v
 chparam -set NTILE 1 piranha_stage1_top
 hierarchy -check -top piranha_stage1_top
 proc

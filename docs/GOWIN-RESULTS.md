@@ -1,0 +1,77 @@
+# Gowin results — PC trial 23 Dec 2026
+
+Gowin Education 1.9.11.03 on Jeff's PC, device version **B
+provisional** (board not arrived; B/C from FPGA marking still
+owed). Trial only, nothing programmed.
+
+## Stage 0 bring-up — PASS
+
+- Logic 280 (249 LUT + 31 ALU), 179 FF.
+- Fmax 157.666 MHz vs 50 MHz constraint, no violations.
+- Bitstream generated.
+
+## Stage 1 NTILE=8 — bitstream, timing FAIL
+
+- Logic 7,497 / 138,240 (6%): 6,850 LUT + 647 ALU; FF 4,942;
+  CLS 6,051; BSRAM 9 / 340.
+- Fmax 30.398 MHz vs 50 MHz. Setup violated paths 114,
+  TNS -443.590 ns, hold 0. Worst slack -12.897 ns:
+  tile `acc_packed` -> cluster `reduce_result`, data delay
+  32.811 ns. PR1014 generic clock routing.
+- Resource headroom is large (6% logic, 3% BSRAM): the design
+  is timing-bound, not area-bound, at NTILE=8. Yosys estimate
+  (88,507 LUT+ALU) was far pessimistic vs Gowin 7,497 —
+  memories infer to BSRAM and MACs pack efficiently.
+
+## Fixes implemented in slice/board-layer-vector (awaiting Gowin rerun)
+
+1. **Pipelined reduction** (`piranha_cluster.v`): REDUCE snapshots
+   masked tile accumulators into partial registers, then one
+   pairwise tree level per cycle (one 32-bit add/compare depth).
+   Latency accept -> desc_done = 3+ceil(log2 NTILE) cycles
+   (NTILE=8: 6), protocol unchanged, TB latency-checked. The
+   32.811 ns combinational path is gone by construction; the
+   next-worst path is unknown until rerun.
+2. **Clock routing prep** (no pin invented): SDC documents the
+   PR1014 rerun matrix (clock_route_order 1 vs 0, place/route
+   options) and the PLL plan if generic routing still costs
+   margin — Gowin PLL IP generated on PC for actual B/C,
+   50->50 MHz into global network for stage 1, generated-clock
+   constraint from the IP instance path (template in .sdc,
+   inactive until IP exists). Stage-2 DDR PLL plan unchanged
+   (DDR3-SD-PREP.md).
+3. **Stage 1 grew**: LAYER command (layer sequencer + F00-class
+   controller in board path), vector unit (serial shared-
+   multiplier datapath, BRAM LUTs), 32 KiB SRAM behind the DDR
+   interface. Rerun numbers will not compare like-for-like with
+   the tied-off trial above: with DDR tied off, tile BRAM
+   contents were constant-optimised (hence BSRAM 9); SRAM-bound
+   memory now infers real BRAM.
+
+## Scaling assessment (labelled extrapolation, not measurement)
+
+Basis: Gowin NTILE=8 logic 7,497 (tied-off caveat above);
+Yosys old NTILE1->8 logic delta 10,330 LUT+ALU/tile scaled by
+the Gowin/Yosys ratio at NTILE=8 (0.085) gives ~880 logic/tile
+and ~500 fixed. FF from Yosys delta ~407/tile. Tile BRAM at
+WDEPTH=1024/ADEPTH=256 is 96 Kbit/tile = 5.3 BSRAM blocks
+(18 Kbit each) at ideal packing, before SRAM/vector/host BRAM.
+
+| NTILE | logic est. | %138,240 | FF est. | tile BSRAM est. |
+|---|---|---|---|---|
+| 16 | ~14,500 | 11% | ~8,200 | ~85 / 340 |
+| 32 | ~28,500 | 21% | ~14,700 | ~171 / 340 |
+| 64 (2 clusters) | ~57,000 | 41% | ~27,700 | ~341 / 340 — over |
+
+Logic headroom is ample to NTILE=32; **BSRAM binds first** at
+current tile depths, and NTILE=64 needs shallower tile BRAM
+(WDEPTH/ADEPTH are overprovisioned for streamed projections)
+or shared activation storage. Timing at 16/32 is unproven:
+reduction is pipelined, but DMA broadcast fan-out and descriptor
+decode paths grow. `piranha_cluster_ntile16/32_top`
+(`variants/local/fpga/rtl/tang_tops.v`, abstract ports, wide
+mask) exist for Gowin scaling trials; board top stays NTILE<=8.
+
+Rerun stage 1 NTILE=8 (then ladder) on PC; pass = Fmax >= 50 MHz,
+setup/hold clean, exact 8 pins. Capture next-worst path, logic/
+FF/BSRAM/DSP/PLL, PR1014 presence, clock_route_order used.

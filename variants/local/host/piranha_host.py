@@ -7,7 +7,8 @@ Stdlib only. Serial access uses termios on POSIX; frame codec and
 payload builders/parsers are pure and unit-tested without hardware.
 
 Ops: 01 HELLO 02 STATUS 03 LOAD_MODEL 04 DESC 05 RUN 06 SET_PARAMS
-07 PROMPT 08 DECODE 09 RESET_SESSION 0A SD_LOAD 0B SD_INIT.
+07 PROMPT 08 DECODE 09 RESET_SESSION 0A SD_LOAD 0B SD_INIT
+0C LAYER 0D VEC_LOAD 0E VEC_READ.
 Replies are op|0x80, or 0xFF ERROR [orig_op, code].
 
 TOKEN replies are a deterministic placeholder in current RTL, not
@@ -30,11 +31,12 @@ OPS = {
     "hello": 0x01, "status": 0x02, "load": 0x03, "desc": 0x04,
     "run": 0x05, "set-params": 0x06, "prompt": 0x07, "decode": 0x08,
     "reset-session": 0x09, "sd-load": 0x0A, "sd-init": 0x0B,
+    "layer": 0x0C, "vec-load": 0x0D, "vec-read": 0x0E,
 }
 ERRORS = {
     1: "bad_crc", 2: "bad_version", 3: "len_too_big", 4: "unknown_op",
     5: "bad_len", 6: "queue_full", 7: "addr_range", 8: "timeout",
-    9: "bad_desc_op", 10: "sd_error",
+    9: "bad_desc_op", 10: "sd_error", 11: "ddr_error", 13: "busy",
 }
 # Qwen2.5 tokenizer bound (see ../model/qwen25.py): producible ids are
 # < 151665 even though embedding rows are 151936.
@@ -149,6 +151,48 @@ def p_sd_load(lba: int, blocks: int, ddr_addr: int) -> bytes:
                        ddr_addr & 0xFFFFFFFF)
 
 
+def p_layer(mask: int, k_chunks: int, batch: int = 1, position: int = 0,
+            expert: int = 0, w_src: int = 0, act_src: int = 0,
+            kv_base: int = 0) -> bytes:
+    """LAYER: one layer slice via layer sequencer + F00 controller.
+    Board NTILE<=8 (mask bits above rejected by RTL); weights at
+    w_src + ((proj*NTILE)+tile)*k_chunks*8, activations at act_src."""
+    if mask == 0 or mask >> 32:
+        raise ValueError("mask must be a nonzero 32-bit tile mask")
+    if not 1 <= k_chunks <= 0xFFFF:
+        raise ValueError("k_chunks out of range")
+    if not 1 <= batch <= 8:
+        raise ValueError("batch must be 1..8")
+    # [mask32][k16][batch][pos16][expert][w32][act32][kv32] = 22B
+    return struct.pack("<IHBHBIII", mask, k_chunks, batch, position,
+                       expert, w_src, act_src, kv_base)
+
+
+def p_vec_load(bank: int, word_off: int, elements: list[int]) -> bytes:
+    """VEC_LOAD: int16 Q6.10 elements into vector scratch bank
+    0=A 1=B 2=C at word_off (word = 4 elements); count multiple
+    of 4, scratch is 64 words/bank."""
+    if bank not in (0, 1, 2):
+        raise ValueError("bank must be 0, 1 or 2")
+    if not elements or len(elements) % 4:
+        raise ValueError("elements must be a non-empty multiple of 4")
+    if word_off < 0 or word_off + len(elements) // 4 > 64:
+        raise ValueError("word range outside 64-word scratch bank")
+    for e in elements:
+        if not -32768 <= e <= 32767:
+            raise ValueError(f"element {e} outside int16")
+    return struct.pack("<BH", bank, word_off) + struct.pack(
+        f"<{len(elements)}h", *elements)
+
+
+def p_vec_read(bank: int, word_off: int, words: int = 1) -> bytes:
+    if bank not in (0, 1, 2):
+        raise ValueError("bank must be 0, 1 or 2")
+    if not 1 <= words <= 3 or word_off < 0 or word_off + words > 64:
+        raise ValueError("words must be 1..3 within the scratch bank")
+    return struct.pack("<BHB", bank, word_off, words)
+
+
 # ---- reply parsers ----
 
 def parse_reply(op: int, payload: bytes) -> dict:
@@ -161,16 +205,48 @@ def parse_reply(op: int, payload: bytes) -> dict:
         fwid, ddr_mib = struct.unpack_from("<HH", payload, 10)
         return {"version": ver, "ntiles": ntiles, "lanes": lanes,
                 "wdepth": wdepth, "adepth": adepth, "max_payload": maxpl,
-                "defect_mask": defect, "fw_id": fwid, "ddr_mib": ddr_mib}
-    if op == 0x82 and len(payload) == 24:
+                "defect_mask": defect, "fw_id": fwid, "ddr_mib": ddr_mib,
+                "caps": payload[14], "vec_words": payload[15]}
+    if op == 0x82 and len(payload) in (24, 40):
         flags, defect = payload[0], payload[1]
         level, done, epoch, reduce_v, load_total = struct.unpack_from(
             "<HIHiI", payload, 2)
         proto_err, ddr_err, ctrl_err = struct.unpack_from("<HHH", payload, 18)
-        return {"flags": flags, "defect_mask": defect, "desc_level": level,
-                "desc_done": done, "epoch": epoch, "reduce": reduce_v,
-                "load_total": load_total, "proto_err": proto_err,
-                "ddr_err": ddr_err, "ctrl_err": ctrl_err}
+        out = {"flags": flags, "defect_mask": defect, "desc_level": level,
+               "desc_done": done, "epoch": epoch, "reduce": reduce_v,
+               "load_total": load_total, "proto_err": proto_err,
+               "ddr_err": ddr_err, "ctrl_err": ctrl_err}
+        if len(payload) == 40:
+            steps, issued, completed, vec_ops = struct.unpack_from(
+                "<HHHH", payload, 28)
+            out.update({
+                "layer_busy": bool(payload[24] & 1),
+                "vec_busy": bool(payload[24] & 2),
+                "layer_err": bool(payload[24] & 4),
+                "vec_err": bool(payload[24] & 8),
+                "ctrl_err_code": payload[25],
+                "layer_stage": payload[26],
+                "vec_last_op": payload[27],
+                "layer_steps": steps, "ctrl_issued": issued,
+                "ctrl_completed": completed, "vec_ops": vec_ops,
+                "vec_checksum": struct.unpack_from("<I", payload, 36)[0]})
+        return out
+    if op == 0x8C and len(payload) == 16:
+        steps, vec_ops = struct.unpack_from("<HH", payload, 2)
+        reduce_v, epoch, vec_cksum = struct.unpack_from("<iHI", payload, 6)
+        return {"layer_status": payload[0], "ctrl_err_code": payload[1],
+                "layer_steps": steps, "vec_ops": vec_ops,
+                "reduce": reduce_v, "epoch": epoch,
+                "vec_checksum": vec_cksum}
+    if op == 0x8D and len(payload) == 5:
+        return {"bank": payload[0],
+                "word_off": struct.unpack_from("<H", payload, 1)[0],
+                "words": struct.unpack_from("<H", payload, 3)[0]}
+    if op == 0x8E and len(payload) >= 11 and (len(payload) - 3) % 8 == 0:
+        n = (len(payload) - 3) // 2
+        return {"bank": payload[0],
+                "word_off": struct.unpack_from("<H", payload, 1)[0],
+                "elements": list(struct.unpack_from(f"<{n}h", payload, 3))}
     if op in (0x85, 0x88) and len(payload) == 12:
         session, token, flags, epoch, reduce_v = struct.unpack("<BIBHi", payload)
         return {"session": session, "token_placeholder": token,
@@ -233,6 +309,14 @@ def main(argv: list[str] | None = None) -> int:
         payload = p_prompt(0, [int(x, 0) for x in a.args])
     elif a.command in ("run", "decode"):
         payload = p_run(0, int(a.args[0], 0) if a.args else 1)
+    elif a.command == "layer":
+        # layer MASK K_CHUNKS [BATCH] [POSITION] [W_SRC] [ACT_SRC] [KV]
+        v = [int(x, 0) for x in a.args]
+        payload = p_layer(v[0], v[1], *(v[2:3] or [1]),
+                          position=v[3] if len(v) > 3 else 0,
+                          w_src=v[4] if len(v) > 4 else 0,
+                          act_src=v[5] if len(v) > 5 else 0,
+                          kv_base=v[6] if len(v) > 6 else 0)
     elif a.command == "sd-load":
         payload = p_sd_load(int(a.args[0], 0), int(a.args[1], 0), int(a.args[2], 0))
     link = SerialLink(a.device, a.baud, a.timeout)
