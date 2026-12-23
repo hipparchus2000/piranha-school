@@ -36,17 +36,11 @@ resident and cannot evidence local-inference performance. Tang Mega
 
 ## Status (simulation/synthesis only, no board, no hardware claim)
 
-- Testbench PASS (Icarus Verilog reference RTL and GHDL 4.1.0 VHDL
-  port): DMA + broadcast + GEMV batch-2 vs golden, reduction sum/max,
-  defect disable, event wait, MoE placement (shared primitive, unused
-  locally at first), mesh, stub ring walk. RUN descriptor 15 cycles
-  at K=64/batch=2/4 tiles in both simulators, identical results.
-  GHDL is VHDL-only and reference RTL is Verilog-2001, so
-  `shared/rtl-vhdl/` + `fpga/rtl-vhdl/tang_tops.vhd` are a faithful
-  VHDL-2008 translation; `shared/run_ghdl.sh` runs test + synthesis.
-  GHDL synth succeeds tile/cluster/Nano/Mega (generic VHDL netlists
-  305/407/271/423 KB, RAM inference recognised); generic netlist size
-  is not target LUT/FF/BRAM/DSP and proves synthesisability only.
+- Testbench PASS (Icarus Verilog): DMA + broadcast + GEMV batch-2
+  vs golden, reduction sum/max, defect disable, event wait, MoE
+  placement (shared primitive, unused locally at first), mesh, stub
+  ring walk. RUN descriptor 15 cycles at K=64/batch=2/4 tiles.
+  RTL is Verilog only; GHDL/VHDL are not used for piranha.
 - Synthesis Yosys 0.33 Gowin target (`fpga/synth_nano.ys`, manual
   script minus pathological SAT SHARE pass): Nano top 8,682 LUT +
   3,450 ALU + ~1,468 FF + 6 SDPX9 BRAM — **does not fit Tang Nano 9K

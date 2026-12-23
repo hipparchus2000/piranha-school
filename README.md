@@ -44,9 +44,6 @@ docs/
 shared/
   rtl/                  piranha_tile.v, piranha_cluster.v,
                         f00_cluster_ctrl_stub.v (labelled stub, not a CPU)
-  rtl-vhdl/             VHDL-2008 port for GHDL (Verilog is reference)
-  tb-vhdl/              GHDL testbench mirror, same golden vectors
-  run_ghdl.sh           GHDL test + synthesis script
   golden.py             host golden model (mirrors RTL arithmetic/cycles)
   test_golden.py        boundary tests
   tb/                   self-checking testbench + generated vectors
@@ -56,16 +53,12 @@ variants/datacentre/    DESIGN.md, token_cost_model.py, RESULTS.md, tests
 
 ## Status and blockers
 
-- Simulation: testbench PASS in both Icarus Verilog (reference RTL)
-  and GHDL 4.1.0 (VHDL-2008 port in `shared/rtl-vhdl/`, because GHDL
-  cannot read Verilog), RUN descriptor 15 cycles at K=64/batch=2/4
-  tiles vs golden model, identical expected accumulators/reductions.
-  GHDL synthesis (`ghdl synth`, generic VHDL netlist, not target-mapped)
-  succeeds for tile, cluster, Tang Nano top and Tang Mega top; RAM
-  inference recognised (Mega tile: w_mem 64x1024, a_mem halves 64x256).
-  Generic netlist size is not LUT/FF/BRAM/DSP. No board in hand; no
+- RTL is **Verilog only** (Jeff, 23 Dec 2026): Icarus Verilog
+  simulation, Yosys synthesis; GHDL/VHDL are not used for piranha.
+  Simulation: Icarus testbench PASS, RUN descriptor 15 cycles at
+  K=64/batch=2/4 tiles vs golden model. No board in hand; no
   hardware claim; no Fmax (Gowin PnR needs Gowin tools/Jeff/board).
-  Run: `GHDL=/path/to/ghdl sh shared/run_ghdl.sh all`.
+  Run: `make -C variants/local/fpga sim`.
 - Synthesis (Yosys 0.33 Gowin target): Nano top 2×8 lanes = 8,682 LUT +
   3,450 ALU + ~1,468 FF + 6 BRAM — does not fit Tang Nano 9K.
   Jeff demoted Tang Nano 23 Dec 2026 to optional tile smoke test only;
