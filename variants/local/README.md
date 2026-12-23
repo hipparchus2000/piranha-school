@@ -36,10 +36,17 @@ resident and cannot evidence local-inference performance. Tang Mega
 
 ## Status (simulation/synthesis only, no board, no hardware claim)
 
-- Testbench PASS (Icarus): DMA + broadcast + GEMV batch-2 vs golden,
-  reduction sum/max, defect disable, event wait, MoE placement
-  (shared primitive, unused locally at first), mesh, stub ring walk.
-  RUN descriptor 15 cycles at K=64/batch=2/4 tiles.
+- Testbench PASS (Icarus Verilog reference RTL and GHDL 4.1.0 VHDL
+  port): DMA + broadcast + GEMV batch-2 vs golden, reduction sum/max,
+  defect disable, event wait, MoE placement (shared primitive, unused
+  locally at first), mesh, stub ring walk. RUN descriptor 15 cycles
+  at K=64/batch=2/4 tiles in both simulators, identical results.
+  GHDL is VHDL-only and reference RTL is Verilog-2001, so
+  `shared/rtl-vhdl/` + `fpga/rtl-vhdl/tang_tops.vhd` are a faithful
+  VHDL-2008 translation; `shared/run_ghdl.sh` runs test + synthesis.
+  GHDL synth succeeds tile/cluster/Nano/Mega (generic VHDL netlists
+  305/407/271/423 KB, RAM inference recognised); generic netlist size
+  is not target LUT/FF/BRAM/DSP and proves synthesisability only.
 - Synthesis Yosys 0.33 Gowin target (`fpga/synth_nano.ys`, manual
   script minus pathological SAT SHARE pass): Nano top 8,682 LUT +
   3,450 ALU + ~1,468 FF + 6 SDPX9 BRAM — **does not fit Tang Nano 9K
@@ -50,7 +57,9 @@ resident and cannot evidence local-inference performance. Tang Mega
   (4×16 earlier datapath: 38,787 LUT + 13,110 ALU), not a synthesis
   result. Bounded retry 23 Dec 2026: `timeout 120 yosys synth_mega.ys`
   timed out (exit 124) before `stat`, so no new Mega LUT/FF/BRAM/DSP
-  numbers. No Fmax: Gowin PnR needs Gowin tools/Jeff/board.
+  numbers. Further bounded retry 23 Dec 2026 `timeout 180` also timed
+  out exit 124 in OPT after techmap, before `stat`. No Fmax: Gowin PnR
+  needs Gowin tools/Jeff/board.
 - Cycle/bandwidth estimates only, explicit assumptions, not board
   measurements: golden-model Qwen0.5B-shaped accounting excl.
   embedding/KV gives ~0.56 tok/s for 4×16 at assumed 100 MB/s host DMA

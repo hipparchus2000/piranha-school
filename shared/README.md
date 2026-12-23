@@ -25,3 +25,9 @@ variant directories instead of growing flags here.
 - `tb/` — self-checking testbench + generated vectors. Run via
   `../variants/local/fpga/Makefile` (`make sim`) or directly with
   iverilog from the repo root.
+- `rtl-vhdl/` + `tb-vhdl/` + `run_ghdl.sh` — VHDL-2008 port of the
+  tile/cluster/stub and testbench for GHDL (GHDL cannot read the
+  Verilog reference RTL). Same golden vectors, same 15-cycle RUN;
+  GHDL synth succeeds for tile/cluster/Tang tops (generic netlist,
+  not target-mapped LUT/FF/BRAM/DSP). Keep the two RTL versions in
+  step: any Verilog change must be mirrored and both TBs re-run.
