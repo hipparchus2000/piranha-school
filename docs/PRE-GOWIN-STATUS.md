@@ -82,8 +82,10 @@ be read with those factors; token_cost_model.py not yet updated
 1. **Device version B vs C** and board/SOM revisions: read FPGA
    laser marking line 3 char 5 when the board arrives. Projects for
    both exist; build.tcl refuses to guess.
-2. **Gowin synthesis/PnR/timing/bitstream**: needs Gowin install
-   (recommend >= 1.9.12.02_SP1) + Jeff. Commands ready:
+2. **Gowin synthesis/PnR/timing/bitstream**: Jeff installing
+   Education 1.9.11.03 on PC 23 Dec (meets wiki educational floor;
+   DDR examples need >= 1.9.12.02_SP1, upgrade before stage 2).
+   Stage 0/1 trial can proceed on 1.9.11.03. Commands ready:
    `make -C variants/local/fpga/board gowin DEVICE_VERSION=B|C`
    and `... DESIGN=stage1 NTILE=8` (fallback 4/2/1).
 3. **DDR3 IP generation** in Gowin for the actual B/C, PLL, pin
