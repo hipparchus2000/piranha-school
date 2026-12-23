@@ -1,0 +1,28 @@
+# Yosys Gowin-target synthesis for tang_nano_top, manual script.
+# Why not `synth_gowin` directly: Yosys 0.33 synth_gowin coarse stage
+# runs SAT-based SHARE, which did not finish in 5 minutes on this design
+# in this VM (recorded in README). This script is synth_gowin's stages
+# minus share/alumacc: BRAM libmap to Gowin SDP, arith techmap, ABC LUT
+# mapping. Synthesis only: no PnR, no Fmax, no hardware claim.
+read_verilog -lib +/gowin/cells_sim.v
+read_verilog -lib +/gowin/cells_xtra.v
+read_verilog ../../../shared/rtl/piranha_tile.v ../../../shared/rtl/piranha_cluster.v ../../../shared/rtl/f00_cluster_ctrl_stub.v rtl/tang_tops.v
+hierarchy -check -top tang_nano_top
+proc
+flatten
+opt
+fsm
+opt
+memory_dff
+memory_share
+memory_collect
+memory_libmap -lib +/gowin/lutrams.txt -lib +/gowin/brams.txt
+techmap -map +/gowin/lutrams_map.v -map +/gowin/brams_map.v
+opt -fast
+memory_map
+opt -fast
+techmap -map +/techmap.v -map +/gowin/arith_map.v
+opt -fast
+abc -lut 4:8
+clean
+stat
