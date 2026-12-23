@@ -1,5 +1,7 @@
 # Piranha-school
 
+**Support LenaOS Team:** [Ko-fi — one-off £1](https://ko-fi.com/lenaosteam) · [Patreon — £5, £15 or £100 a month](https://www.patreon.com/c/LenaOSTeam)
+
 Inference accelerator silicon/FPGA design in two separated variants,
 sharing only genuinely common primitives. Jeff, 22–23 Dec 2026.
 
