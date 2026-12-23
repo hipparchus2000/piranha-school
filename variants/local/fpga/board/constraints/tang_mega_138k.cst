@@ -1,0 +1,107 @@
+// Tang Mega 138K Dock (GW5AST-LV138PG484AC1/I0, PG484A) pin constraints
+// for piranha_board_top: clk50, rst_n, uart_rx, uart_tx, led[3:0].
+//
+// Evidence: Sipeed official example repo sipeed/TangMega-138K-example
+// at commit 77e500376807c1e11e16f18d35b21f839b1cda6f, cross-checked
+// against the Sipeed wiki Tang Mega 138K Dock page. Full citations,
+// conflicts and TODOs: docs/TANG-MEGA-BOARD.md (repo root).
+// No ball below is invented; anything not evidenced is a commented
+// TODO, never an active constraint.
+//
+// Device version B or C is NOT decided here: the same balls/package
+// apply, the version is a Gowin project setting (see gowin/*.gprj).
+// Jeff's board version is unknown until the FPGA laser marking is
+// read (third line, fifth character: B or C).
+
+// ---- 50 MHz oscillator -------------------------------------------
+// V22 in every official example checked (pcie_dma_demo Pins.cst,
+// cam_dvi 138K_DOCK.cst, sd_card pin.cst, ddr_memory
+// ddr3_1v4_hs.cst, ws2812, udp_rgmii_send, joycon, hdmi_*).
+// V22 is not a dedicated GCLK pin: expect WARN (PR1014) generic clock
+// routing (pcie_dma_demo/readme.md); acceptable for this design.
+// Pull: NONE per cam_dvi/sd_card/ddr_memory. Fallback if the clock
+// input misbehaves: PULL_MODE=UP PULL_STRENGTH=STRONG per pcie demo.
+IO_LOC  "clk50" V22;
+IO_PORT "clk50" IO_TYPE=LVCMOS33 PULL_MODE=NONE BANK_VCCIO=3.3;
+
+// ---- reset key (active-low) ---------------------------------------
+// Two different user keys are used as rst_n by official examples;
+// this is a choice, not a contradiction:
+//   AB13 = KEY.1 (pcie_dma_demo, sd_card, ws2812, joycon)  <- default
+//   AA13 = KEY.0 (cam_dvi, udp_rgmii_send, dvp_rgb)
+// Fallback: change AB13 to AA13 on the IO_LOC line only; electrical
+// settings are identical in the examples. The top also self-starts
+// after configuration, so the key is a manual re-banner/reset.
+IO_LOC  "rst_n" AB13;
+IO_PORT "rst_n" IO_TYPE=LVCMOS33 PULL_MODE=UP BANK_VCCIO=3.3;
+
+// ---- onboard debugger UART (BL616 USB JTAG+UART) ------------------
+// ddr_memory/ddr_memory_test_uart/src/ddr3_1v4_hs.cst, verbatim
+// electrical settings. Directions are from the FPGA: uart_tx (U15)
+// drives the debugger, uart_rx (V14) is driven by it. 115200 8N1
+// (ddr_memory/README.md). Note: opening the debugger COM port
+// disables its JTAG function until replug/close (Sipeed wiki,
+// common-doc questions) - close the terminal before programming.
+IO_LOC  "uart_tx" U15;
+IO_PORT "uart_tx" IO_TYPE=LVCMOS33 PULL_MODE=UP DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "uart_rx" V14;
+IO_PORT "uart_rx" IO_TYPE=LVCMOS33 PULL_MODE=UP BANK_VCCIO=3.3;
+
+// ---- PMOD LEDs (LEFT connector, module required) ------------------
+// pcie_dma_demo/pcie_gen2(5G)/src/Pins.cst verbatim, including order:
+// led[0]=T18 led[1]=R17 led[2]=U21 led[3]=R19. LED0 is the far-right
+// LED next to the HDMI connector (pcie_dma_demo/readme.md). The
+// module must be in the LEFT PMOD connector near the board edge.
+// LEDs are active-low (examples drive ~status); piranha_board_top
+// inverts internally. Without the PMOD_LED module these pins drive
+// the (multiplexed PMOD/DVP/header) connector and nothing lights -
+// do not plug a DVP camera or other PMOD into that connector while
+// this bitstream runs.
+// These balls are dual-purpose CPU/SSPI pins: the Gowin project must
+// enable "Use CPU as regular IO" and "Use SSPI as regular IO" or
+// place-and-route fails with ERROR (PR2017) (pcie_dma_demo readme).
+// That setting lives in gowin/build.tcl / IDE Configuration, not here.
+IO_LOC  "led[0]" T18;
+IO_PORT "led[0]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "led[1]" R17;
+IO_PORT "led[1]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "led[2]" U21;
+IO_PORT "led[2]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+IO_LOC  "led[3]" R19;
+IO_PORT "led[3]" IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3;
+
+// =====================================================================
+// TODO (later slices) - SD card. NOT constrained: piranha_board_top
+// has no SD ports. Exact balls evidenced by the official sd_card
+// example (sd_card/eda_proj/src/pin.cst at the commit above), which
+// is a 1-bit interface; the wiki likewise lists the slot as
+// "1-bit SDIO/MMC or SPI mode":
+//   sdclk  V15  IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3
+//   sdcmd  Y16  IO_TYPE=LVCMOS33 PULL_MODE=NONE DRIVE=8 BANK_VCCIO=3.3
+//   sddat0 AA15 IO_TYPE=LVCMOS33 PULL_MODE=NONE BANK_VCCIO=3.3
+// TODO before use: dat1/dat2/dat3, card-detect and write-protect are
+// NOT in that example and are unknown - do not assume they are wired.
+// Pull-ups for cmd/dat0 in SPI/SDIO mode are also not evidenced
+// (example uses PULL_MODE=NONE; board may have external pulls -
+// check the schematic). The sd_card example's serial output "txp"
+// is on R19, which collides with led[3] above; do not reuse it.
+// =====================================================================
+
+// =====================================================================
+// TODO (later slices) - DDR3 (1 GB, 2x 512 MB, 32-bit). NOT
+// constrained: no DDR ports, no Gowin DDR3 IP in this slice, and
+// transcribing ~70 balls by hand is exactly how boards get bricked
+// builds. Exact official sources to copy from, at the commit above:
+//   ddr_memory/ddr_memory_test_uart/src/ddr3_1v4_hs.cst (device C
+//     source; regenerate ALL Gowin IP if retargeting to B)
+//   cam_dvi/cam2dvi/src/138K_DOCK.cst DDR3 section (device B source)
+// Both use SSTL15 / SSTL15D (differential ck/dqs pairs),
+// BANK_VCCIO=1.5, plus IP-specific INS_LOC/SET_PARAM lines that must
+// match the generated DDR3/PLL IP instance names.
+// TODO resolve before use: DRIVE differs between the two examples
+// (8 in ddr_memory, 12 in cam_dvi for most DDR balls); ddr_addr[15]
+// is commented out (R1) in cam_dvi; which address width the chosen
+// IP configuration needs is a DDR-slice decision. Do not uncomment
+// or copy any DDR ball until the IP is generated for Jeff's actual
+// device version (B or C) and the .cst is taken from that flow.
+// =====================================================================

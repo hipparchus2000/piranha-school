@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE gowin-fpga-project>
+<Project>
+    <Template>FPGA</Template>
+    <Version>5</Version>
+    <!-- Stage-1 full host/cluster design, DDR/SD tied off, same pins
+         as bring-up. Device version B; see
+         docs/TANG-MEGA-BOARD.md. Top module + options are not stored
+         in .gprj: set top piranha_stage1_top (NTILE=8) or
+         piranha_stage1_ntile1/2/4_top, dual-purpose CPU/SSPI, via
+         build.tcl (DESIGN=stage1 NTILE=...) or IDE configuration. -->
+    <Device name="GW5AST-138B" pn="GW5AST-LV138PG484AC1/I0">gw5ast138b-011</Device>
+    <FileList>
+        <File path="../../../../../shared/rtl/piranha_tile.v" type="file.verilog" enable="1"/>
+        <File path="../../../../../shared/rtl/piranha_cluster.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/board/reset_sync.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/board/crc32_byte.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/board/uart.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/board/sync_fifo.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/board/host_proto.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/board/board_ctrl.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/board/desc_queue.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/board/ddr_adapter.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/board/sd_spi_host.v" type="file.verilog" enable="1"/>
+        <File path="../../rtl/board/tang_mega_board_top.v" type="file.verilog" enable="1"/>
+        <File path="../rtl/piranha_stage1_top.v" type="file.verilog" enable="1"/>
+        <File path="../constraints/tang_mega_138k.cst" type="file.cst" enable="1"/>
+        <File path="../constraints/tang_mega_138k.sdc" type="file.sdc" enable="1"/>
+    </FileList>
+</Project>

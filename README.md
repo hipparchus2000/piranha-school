@@ -53,26 +53,43 @@ variants/datacentre/    DESIGN.md, token_cost_model.py, RESULTS.md, tests
 
 ## Status and blockers
 
-- RTL is **Verilog only** (Jeff, 23 Dec 2026): Icarus Verilog
-  simulation, Yosys synthesis; GHDL/VHDL are not used for piranha.
-  Simulation: Icarus testbench PASS, RUN descriptor 15 cycles at
-  K=64/batch=2/4 tiles vs golden model. No board in hand; no
-  hardware claim; no Fmax (Gowin PnR needs Gowin tools/Jeff/board).
-  Run: `make -C variants/local/fpga sim`.
-- Synthesis (Yosys 0.33 Gowin target): Nano top 2×8 lanes = 8,682 LUT +
-  3,450 ALU + ~1,468 FF + 6 BRAM — does not fit Tang Nano 9K.
-  Jeff demoted Tang Nano 23 Dec 2026 to optional tile smoke test only;
-  Nano-fit optimisation is stopped and the Nano top/history are preserved.
-  Tang Mega 138K is the primary local target. Mega 8×16 synthesis timed
-  out in ABC at 240 s in this VM (blocker recorded in
-  `variants/local/README.md`); Mega fit is an estimate from smaller
-  runs, not a synthesis result. Bounded retry 23 Dec 2026 at 180 s
-  also timed out (exit 124, in OPT after techmap, before `stat`).
-  No board, Fmax, or tok/s claim without
-  Gowin place-and-route and hardware measurement.
-- Datacentre headline (parametric estimate, volume scenario, batch 64):
-  7B 1.36p/M, MoE 70B/10B-active 2.04p/M, 70B dense 5.37p/M.
-  Basis/caveats in `variants/datacentre/DESIGN.md`. Next datacentre
-  slice: simulator validation of efficiency and saturation assumptions.
+Pre-Gowin slice complete 23 Dec 2026 (Jeff: "there should only be
+gowin left when the board arrives"). Full account:
+`docs/PRE-GOWIN-STATUS.md`; board evidence/checklist:
+`docs/TANG-MEGA-BOARD.md`.
+
+- RTL is **Verilog only** (Jeff, 23 Dec 2026). Verified: shared
+  golden 6 tests, cluster TB PASS (RUN 15 cycles K=64/batch=2),
+  board TBs PASS (uart/crc, host protocol, descriptor/DDR adapter,
+  SD SPI, board top, bring-up banner/echo), local Qwen model 31
+  tests, datacentre 38 tests (16 token-cost + 22 simulator), host
+  client 8 tests, board file checks PASS. Verilator lint: 99
+  warnings, no errors (unused/width, reviewed).
+- Board stages ready for Gowin: stage 0 bring-up (banner/echo/LED,
+  evidenced pins clk50 V22, rst AB13, UART U15/V14, LED
+  T18/R17/U21/R19) and stage 1 full host/cluster design behind the
+  same pins with DDR/SD tied off, NTILE 1/2/4/8 fallback tops.
+  Gowin projects B/C + build.tcl for both stages; B/C unknown until
+  FPGA marking is read, build refuses to guess.
+- Synthesis (Yosys 0.33 Gowin target): stage-1 NTILE=1 =
+  10,683 LUT + 5,516 ALU + 2,560 FF + 42 RAM16SDP4 + 4 SDPX9 +
+  5 DPX9 (BRAM inference works). NTILE=8: 61,004 LUT + 27,503 ALU
+  + 5,406 FF + 44 RAM16SDP4 + 32 SDPX9 + 33 DPX9 (276 s) —
+  plausible-fit indication only, not a fit claim. Nano history
+  preserved (8,682 LUT, does not
+  fit Nano 9K; Nano demoted to optional smoke test, fit work
+  stopped). No Fmax/fit/tok/s claim without Gowin PnR + hardware.
+- Local model: Qwen2.5-0.5B/1.5B exact accounting, FP4 g32 bytes,
+  KV, golden layer-slice vectors; decode estimate 13.86 tok/s
+  (0.5B, assumed 100 MHz + 4 GB/s DDR, DDR-bound) — estimate, not
+  measurement. Token ids 32-bit on wire; >=151,665 rejected.
+- Datacentre headline (analytic, volume, batch 64): 7B 1.36p/M,
+  MoE 70B/10B 2.04p/M, 70B 5.37p/M. Simulator validation now
+  quantifies corrections: shared HBM 0.82–0.85x, MoE expert touch
+  0.44–0.49x at batch 64 (`variants/datacentre/SIMULATOR.md`).
+- Remaining: Gowin trial with board, B/C + revision ID, DDR3 IP
+  generation/binding + bandwidth measurement, SD CS pin
+  confirmation, physical bring-up. Exact blockers in
+  PRE-GOWIN-STATUS.
 - Repo: https://github.com/hipparchus2000/piranha-school
   Licence: undecided; no licence file added.

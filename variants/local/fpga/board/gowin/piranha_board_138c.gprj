@@ -1,0 +1,21 @@
+<?xml version="1" encoding="UTF-8"?>
+<!DOCTYPE gowin-fpga-project>
+<Project>
+    <Template>FPGA</Template>
+    <Version>5</Version>
+    <!-- Tang Mega 138K Dock, device version C. Same part number and
+         PG484A package as the B project; the device name and internal
+         ID differ (official ddr_memory .gprj at commit 77e5003 uses
+         exactly this Device line). If Jeff's FPGA marking is B, use
+         piranha_board_138b.gprj instead; bitstreams are not assumed
+         interchangeable across B/C. Project options (dual-purpose
+         CPU/SSPI pins, place/route, top module) are not stored in
+         .gprj; set them via build.tcl or IDE Project-Configuration -
+         see docs/TANG-MEGA-BOARD.md (repo root). -->
+    <Device name="GW5AST-138C" pn="GW5AST-LV138PG484AC1/I0">gw5ast138c-007</Device>
+    <FileList>
+        <File path="../rtl/piranha_board_top.v" type="file.verilog" enable="1"/>
+        <File path="../constraints/tang_mega_138k.cst" type="file.cst" enable="1"/>
+        <File path="../constraints/tang_mega_138k.sdc" type="file.sdc" enable="1"/>
+    </FileList>
+</Project>

@@ -36,45 +36,44 @@ resident and cannot evidence local-inference performance. Tang Mega
 
 ## Status (simulation/synthesis only, no board, no hardware claim)
 
-- Testbench PASS (Icarus Verilog): DMA + broadcast + GEMV batch-2
-  vs golden, reduction sum/max, defect disable, event wait, MoE
-  placement (shared primitive, unused locally at first), mesh, stub
-  ring walk. RUN descriptor 15 cycles at K=64/batch=2/4 tiles.
-  RTL is Verilog only; GHDL/VHDL are not used for piranha.
-- Synthesis Yosys 0.33 Gowin target (`fpga/synth_nano.ys`, manual
-  script minus pathological SAT SHARE pass): Nano top 8,682 LUT +
-  3,450 ALU + ~1,468 FF + 6 SDPX9 BRAM — **does not fit Tang Nano 9K
-  (8,640 LUT)**. This is recorded history, not a work item: Nano-fit
-  optimisation is stopped, multipliers mapped to fabric, and no DSP
-  claim is made. Mega 8×16 synthesis timed out in ABC at 240 s in this
-  VM — blocker recorded, Mega fit is an estimate from smaller runs
-  (4×16 earlier datapath: 38,787 LUT + 13,110 ALU), not a synthesis
-  result. Bounded retry 23 Dec 2026: `timeout 120 yosys synth_mega.ys`
-  timed out (exit 124) before `stat`, so no new Mega LUT/FF/BRAM/DSP
-  numbers. Further bounded retry 23 Dec 2026 `timeout 180` also timed
-  out exit 124 in OPT after techmap, before `stat`. No Fmax: Gowin PnR
-  needs Gowin tools/Jeff/board.
-- Cycle/bandwidth estimates only, explicit assumptions, not board
-  measurements: golden-model Qwen0.5B-shaped accounting excl.
-  embedding/KV gives ~0.56 tok/s for 4×16 at assumed 100 MB/s host DMA
-  (DMA-bound); ~22 tok/s upper bound at 64×16/100 MHz/assumed 4 GB/s
-  DDR vs 13.9 tok/s full accounting incl. scales/KV/embedding. No
-  board, Fmax, or tok/s claim without Gowin place-and-route and
-  hardware measurement. Estimates to be replaced by board measurements.
+Pre-Gowin slice 23 Dec 2026; full account in
+`../../docs/PRE-GOWIN-STATUS.md`, board evidence in
+`../../docs/TANG-MEGA-BOARD.md`.
+
+- Board RTL (`fpga/rtl/board/`): reset sync, UART, CRC32, framed
+  host protocol + controller (HELLO/STATUS/LOAD/DESC/RUN/
+  SET_PARAMS/PROMPT/DECODE/RESET/SD_LOAD/SD_INIT, bounds-checked),
+  descriptor queue, DDR adapter (abstract 256-bit burst IF),
+  SD SPI host. Testbenches PASS (Icarus): uart_crc, host_proto,
+  desc_ddr, sd_spi, board_top, bring-up banner/echo. Cluster TB
+  PASS, RUN 15 cycles K=64/batch=2/4 tiles. Verilog only.
+- Stages for Gowin (`fpga/board/`): stage 0 bring-up top, stage 1
+  full design same pins DDR/SD tied off, NTILE 1/2/4/8 fallback.
+  Evidenced pins only; SD/DDR pins commented TODO, none invented.
+  Host client `host/piranha_host.py` (8 tests). Token ids 32-bit;
+  >=151,665 rejected (Qwen padding rows).
+- Model (`model/`, 31 tests): Qwen2.5-0.5B/1.5B exact shapes,
+  FP4 g32 storage 262,560,000 / 820,311,040 B, KV bytes, golden
+  layer-slice vectors in RTL arithmetic, scenarios. Decode
+  estimate 0.5B 13.86 tok/s at assumed 100 MHz + 4 GB/s DDR
+  (DDR-bound), 1.5B 4.55 tok/s; prefill compute-bound. Estimates
+  on stated assumptions, not measurements.
+- Synthesis Yosys 0.33 Gowin target: stage-1 NTILE=1 10,683 LUT +
+  5,516 ALU + 2,560 FF + 42 RAM16SDP4 + 4 SDPX9 + 5 DPX9.
+  NTILE=8: 61,004 LUT + 27,503 ALU + 5,406 FF + 44 RAM16SDP4 +
+  32 SDPX9 + 33 DPX9 — plausible-fit indication only. Nano history:
+  8,682 LUT does not fit Nano 9K; Nano demoted, fit work stopped.
+  No Fmax: Gowin PnR needs Gowin tools/Jeff/board.
 
 ## Next slices
 
-1. Tang Mega 138K cluster scaling + DDR3 interface/controller work:
-   descriptor-mask widening beyond 8 tiles, DDR3 weight streaming,
-   staging SRAM/DMA sizing, bounded synthesis attempts with timeouts
-   reported honestly, then Gowin PnR with Jeff/board for measured
-   LUT/FF/BRAM/DSP/Fmax.
-2. Host interface implementation (`HOST-INTERFACE.md`): model load
-   into Mega DDR3, descriptor ring over host link, token streaming,
-   pinout/clock/host-link bring-up, measured cycles vs testbench.
-3. Qwen2.5-0.5B/1.5B FP4 layer slices end-to-end vs host reference;
-   quantisation quality vs Q4_K_M on real weights; cycle/bandwidth
-   model updated from measured DDR behaviour, assumptions stated.
-4. Real F00 cluster controller behind the stub interface.
-5. Optional only: Tang Nano tile smoke test if a fitted 1×8/2×8 top
-   falls out of shared work; no Nano-fit optimisation programme.
+1. Board day: identify B/C + revisions, Gowin stage 0 then stage 1
+   (NTILE fallback as PnR dictates), SRAM-first programming,
+   banner/HELLO/STATUS/RUN checks (checklist in TANG-MEGA-BOARD).
+2. DDR3 IP generation for actual B/C, bind adapter, measure
+   sustained bandwidth; SD CS pin from schematic/board, then
+   SD_LOAD model into DDR.
+3. Layer-slice sequencing end-to-end vs golden vectors; sampling
+   (TOKEN placeholder replaced); FP4 quality vs Q4_K_M real weights.
+4. Real F00 cluster controller behind stub; descriptor mask >8 tiles.
+5. Optional only: Tang Nano tile smoke test; no Nano-fit programme.

@@ -1,0 +1,20 @@
+<?xml version="1" encoding="UTF-8"?>
+<!DOCTYPE gowin-fpga-project>
+<Project>
+    <Template>FPGA</Template>
+    <Version>5</Version>
+    <!-- Tang Mega 138K Dock, device version B. Part/package per Sipeed
+         wiki + official examples at commit 77e5003 (pcie_dma_demo and
+         cam_dvi .gprj use exactly this Device line). If Jeff's FPGA
+         marking is C, use piranha_board_138c.gprj instead; do not
+         just rename this file. Project options (dual-purpose CPU/SSPI
+         pins, place/route, top module) are not stored in .gprj; set
+         them via build.tcl or IDE Project-Configuration - see
+         docs/TANG-MEGA-BOARD.md (repo root). -->
+    <Device name="GW5AST-138B" pn="GW5AST-LV138PG484AC1/I0">gw5ast138b-011</Device>
+    <FileList>
+        <File path="../rtl/piranha_board_top.v" type="file.verilog" enable="1"/>
+        <File path="../constraints/tang_mega_138k.cst" type="file.cst" enable="1"/>
+        <File path="../constraints/tang_mega_138k.sdc" type="file.sdc" enable="1"/>
+    </FileList>
+</Project>
