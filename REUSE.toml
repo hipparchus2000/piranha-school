@@ -1,0 +1,16 @@
+version = 1
+SPDX-PackageName = "piranha-school"
+SPDX-PackageSupplier = "Jeff Davies"
+SPDX-PackageDownloadLocation = "https://github.com/hipparchus2000/piranha-school"
+
+[[annotations]]
+path = ["**/*.v", "**/*.vh", "**/*.cst", "**/*.sdc", "**/*.gprj"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Jeff Davies"
+SPDX-License-Identifier = "CERN-OHL-P-2.0"
+
+[[annotations]]
+path = ["**/*.py", "**/*.md", "**/*.tcl", "**/*.toml", "**/*.json", "LICENSE", "Makefile", "**/Makefile"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Jeff Davies"
+SPDX-License-Identifier = "MIT"

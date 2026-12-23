@@ -98,4 +98,11 @@ gowin left when the board arrives"). Full account:
   confirmation, physical bring-up. Exact blockers in
   PRE-GOWIN-STATUS.
 - Repo: https://github.com/hipparchus2000/piranha-school
-  Licence: undecided; no licence file added.
+
+## Licence
+
+Software and documentation are MIT licensed (`LICENSES/MIT.txt`).
+RTL and hardware design source are licensed under CERN-OHL-P v2
+(`LICENSES/CERN-OHL-P-2.0.txt`). See `LICENSE` for the exact split.
+The Piranha / Piranha-school name and any logos are not licensed;
+no trademark rights are granted and no endorsement is implied.

@@ -1,0 +1,31 @@
+Piranha-school licensing
+
+Copyright (c) 2026 Jeff Davies
+
+This repository is dual-licensed by type of material:
+
+1. Software and documentation -- MIT
+   Python/host software, scripts, models, tests written as software,
+   and documentation (including Markdown) are licensed under the MIT
+   License. Full text: LICENSES/MIT.txt
+   SPDX-License-Identifier: MIT
+
+2. RTL and hardware design source -- CERN-OHL-P v2
+   Verilog RTL and testbenches (.v, .vh), board/FPGA design source,
+   constraint and project files (.cst, .sdc, .gprj) and other hardware
+   design Source are licensed under the CERN Open Hardware Licence
+   Version 2 - Permissive. Full text: LICENSES/CERN-OHL-P-2.0.txt
+   SPDX-License-Identifier: CERN-OHL-P-2.0
+
+REUSE.toml records this split per path in SPDX form. If an individual
+file carries its own SPDX-License-Identifier or licence notice that
+differs from the above, that file's notice governs that file. Third-party
+material, if any is added later, remains under its own licence.
+
+Trademarks / name reserved
+
+Neither licence grants any right to use the names "Piranha",
+"Piranha-school" or "LenaOS", or any associated logos, as trademarks
+or to imply endorsement. Factual, nominative references (for example,
+"based on the Piranha-school design") are permitted. All trademark
+and name rights are reserved.
