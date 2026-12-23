@@ -8,8 +8,10 @@ leaves the local host/device pair.
 
 ## Link options (decision at board bring-up)
 
-- Tang Nano: UART (bring-up/debug, slow model load) or SPI.
-- Tang Mega: USB (CDC/vendor bulk) or Ethernet; DDR holds the model.
+- Tang Mega 138K (primary local target): USB (CDC/vendor bulk) or
+  Ethernet; DDR3 holds the model.
+- Tang Nano 9K (optional tile smoke test only): UART
+  (bring-up/debug, slow model load) or SPI.
 - Appliance silicon: PCIe/USB4-class or direct SoC bus (F64 variant).
 
 The protocol below is link-agnostic: framed messages over a byte

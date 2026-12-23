@@ -21,4 +21,7 @@ Headline (volume £12k/chip-system, batch 64, 70% utilisation,
 70B dense 5.37p/M (compute-bound). Batch 1 is 14–35× dearer.
 First engineering slice is the shared RTL prototype
 (`../../shared/`, `../local/fpga/` synthesis tops) — same tile/cluster/
-descriptor contract at FPGA scale.
+descriptor contract at FPGA scale. Tang Mega 138K is the primary FPGA
+target; Tang Nano 9K is an optional tile smoke test only. Next
+datacentre slice: simulator validation of efficiency and saturation
+assumptions, feeding measured efficiency back into the token-cost model.

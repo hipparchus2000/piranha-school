@@ -342,19 +342,22 @@ Jeff: prototype that on FPGA. Implemented in `../../shared/` +
 - **Synthesis (Yosys 0.33 Gowin target, manual script minus the
   pathological SAT SHARE pass, recorded in `../local/README.md`):** Nano top
   (2 tiles × 8 lanes) = 8,682 LUT + 3,450 ALU + ~1,468 FF + 6 SDPX9 BRAM
-  — **does not fit Tang Nano 9K (8,640 LUT) yet**; BRAM inference works,
-  multipliers mapped to fabric (no DSP claim). Mega 138K scaling top is
-  8 tiles × 16 lanes (descriptor mask widening beyond 8 tiles is a later
-  slice). Gowin place-and-route, timing (Fmax) and board bring-up need
-  Gowin tools / Jeff / boards in hand and are not claimed.
+  — **does not fit Tang Nano 9K (8,640 LUT)**; BRAM inference works,
+  multipliers mapped to fabric (no DSP claim). Jeff demoted Tang Nano
+  23 Dec 2026 to optional tile smoke test only and stopped Nano-fit
+  optimisation. Mega 138K is the primary FPGA target; its scaling top
+  is 8 tiles × 16 lanes (descriptor mask widening beyond 8 tiles is a
+  later slice). Gowin place-and-route, timing (Fmax) and board bring-up
+  need Gowin tools / Jeff / boards in hand and are not claimed.
 - **Tok/s basis (estimate, not measurement):** golden-model accounting
   for a Qwen2.5-0.5B-shaped layer (~14M MAC/layer × 24, excluding
-  embedding/KV) gives ~0.56 tok/s for the 4-tile Nano slice if host DMA
+  embedding/KV) gives ~0.56 tok/s for a 4-tile slice if host DMA
   is 100 MB/s (DMA-bound), and ~22 tok/s upper bound for a 64-tile Mega
   scale at assumed 4 GB/s DDR — above the earlier simulator's 13.9 tok/s
   at 4 GB/s because that accounting included scales, KV re-reads and
-  embedding. Both are labelled estimates to be replaced by board
-  measurements.
+  embedding. Both are labelled estimates with explicit assumptions, to
+  be replaced by board measurements. No board, Fmax, or tok/s claim
+  without Gowin place-and-route and hardware measurement.
 
 ## Risks
 
@@ -383,13 +386,14 @@ Jeff: prototype that on FPGA. Implemented in `../../shared/` +
 
 ## Next slices (in order)
 
-1. **FPGA board slice:** Gowin PnR for Tang Nano 9K (needs Jeff/board),
-   pinout + UART/host link, measured LUT/FF/BRAM/DSP/Fmax, GEMV cycle
-   counts on hardware vs TB. Then Mega 138K scaling + DDR weight streaming.
-2. **Simulator slice:** cycle-level cluster/chip simulator with MoE
+1. **Simulator slice:** cycle-level cluster/chip simulator with MoE
    expert-touch traffic, KV traffic at context, cohort scheduler in the
    loop; validate efficiency and saturation-batch assumptions; feed
    measured efficiency back into `token_cost_model.py`.
+2. **FPGA board slice:** Tang Mega 138K cluster scaling + DDR3 weight
+   streaming, host interface, Gowin PnR (needs Jeff/board), pinout +
+   host link, measured LUT/FF/BRAM/DSP/Fmax, GEMV cycle counts on
+   hardware vs TB. Tang Nano 9K optional tile smoke test only.
 3. **Tile RTL slice:** pipelined MAC subarray with banked SRAM at
    datacentre tile width (256 MAC), FP16/FP32 accumulation, group-scale
    datapath; synthesis area/power estimates per tile on a stated node
@@ -404,7 +408,7 @@ Jeff: prototype that on FPGA. Implemented in `../../shared/` +
    prefill/decode simulation against workload traces; speculative
    decoding acceptance measurement on a real small model.
 
-Kill criteria: FPGA tile cannot close timing at a useful clock on Nano;
+Kill criteria: FPGA tile cannot close timing at a useful clock on Mega;
 simulator efficiency <0.4 at batch 64 with a competent scheduler;
 quantised quality materially below FP8 at equal p/M; capex scenarios
 cannot credibly reach the volume row. Success criterion for the stream:

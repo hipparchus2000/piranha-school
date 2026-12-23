@@ -1,4 +1,5 @@
-// Tang Nano 9K top (GW1NR-9) — synthesis target for the first slice.
+// Tang Nano 9K top (GW1NR-9) — optional tile smoke test only.
+// Demoted 23 Dec 2026; Nano-fit optimisation stopped, top preserved.
 // 2 tiles x 8 MAC (Nano-sized; 4x16 does not fit 8,640 LUT, see README),
 // one cluster. Host interface is
 // abstract pins (descriptor + memory ports) for synthesis sizing; board
@@ -49,8 +50,10 @@ module tang_nano_top (
     );
 endmodule
 
-// Tang Mega 138K scaling top: 8 tiles in this slice (descriptor mask is
-// 8-bit; wider masks are a later slice). Synthesis sizing only.
+// Tang Mega 138K primary local target: 8 tiles in this slice
+// (descriptor mask is 8-bit; wider masks are a later slice).
+// Synthesis sizing only; no board/Fmax/tok/s claim without Gowin PnR
+// and hardware measurement.
 module tang_mega_top (
     input  wire        clk,
     input  wire        rst_n,

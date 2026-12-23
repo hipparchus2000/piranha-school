@@ -17,7 +17,7 @@ as history, marked superseded; do not build from them. See
 | | `variants/local/` | `variants/datacentre/` |
 |---|---|---|
 | Purpose | private/appliance inference, airgapped, LenaOS-adjacent | minimise £/million tokens at scale |
-| Target | Tang Nano 9K first, Tang Mega 138K scaling | tile → cluster → chip → node → rack → pod |
+| Target | Tang Mega 138K primary; Tang Nano 9K optional tile smoke test only | tile → cluster → chip → node → rack → pod |
 | Batch | 1 (latency, single user) | 32–256 (batching-first, continuous cohorts) |
 | Models | Qwen2.5-0.5B/1.5B class, FP4 weights | 7B–70B dense, MoE 70B/200B total |
 | Memory | tile BRAM + board DDR, weights streamed | SRAM-resident shards + HBM streaming, KV hierarchy |
@@ -57,12 +57,17 @@ variants/datacentre/    DESIGN.md, token_cost_model.py, RESULTS.md, tests
   at K=64/batch=2/4 tiles vs golden model. No board in hand; no
   hardware claim; no Fmax (Gowin PnR needs Gowin tools/Jeff/board).
 - Synthesis (Yosys 0.33 Gowin target): Nano top 2×8 lanes = 8,682 LUT +
-  3,450 ALU + ~1,468 FF + 6 BRAM — does not fit Tang Nano 9K yet.
-  Mega 8×16 synthesis timed out in ABC at 240 s in this VM (blocker
-  recorded in `variants/local/README.md`); Mega fit is an estimate from
-  smaller runs, not a synthesis result.
+  3,450 ALU + ~1,468 FF + 6 BRAM — does not fit Tang Nano 9K.
+  Jeff demoted Tang Nano 23 Dec 2026 to optional tile smoke test only;
+  Nano-fit optimisation is stopped and the Nano top/history are preserved.
+  Tang Mega 138K is the primary local target. Mega 8×16 synthesis timed
+  out in ABC at 240 s in this VM (blocker recorded in
+  `variants/local/README.md`); Mega fit is an estimate from smaller
+  runs, not a synthesis result. No board, Fmax, or tok/s claim without
+  Gowin place-and-route and hardware measurement.
 - Datacentre headline (parametric estimate, volume scenario, batch 64):
   7B 1.36p/M, MoE 70B/10B-active 2.04p/M, 70B dense 5.37p/M.
-  Basis/caveats in `variants/datacentre/DESIGN.md`.
-- Repo: local structure prepared, waiting on Jeff's repo URL/auth.
-  **Not pushed.** Licence: Jeff to choose (no licence file yet).
+  Basis/caveats in `variants/datacentre/DESIGN.md`. Next datacentre
+  slice: simulator validation of efficiency and saturation assumptions.
+- Repo: https://github.com/hipparchus2000/piranha-school
+  Licence: undecided; no licence file added.

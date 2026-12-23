@@ -1,4 +1,5 @@
-# Yosys Gowin-target synthesis for tang_nano_top, manual script.
+# Yosys Gowin-target synthesis for tang_mega_top (primary local
+# target; Tang Nano optional smoke test only), manual script.
 # Why not `synth_gowin` directly: Yosys 0.33 synth_gowin coarse stage
 # runs SAT-based SHARE, which did not finish in 5 minutes on this design
 # in this VM (recorded in README). This script is synth_gowin's stages
