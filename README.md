@@ -57,6 +57,15 @@ variants/datacentre/    DESIGN.md, token_cost_model.py, RESULTS.md, tests
 
 ## Status and blockers
 
+**48 MHz caveat release (24 Dec 2026):** stage-1 NTILE=8
+measured **Fmax 48.048 MHz** in Gowin (50 MHz constraint, 23
+violated endpoints, bitstream generated, not programmed, no
+board yet). Released at measured speed per Jeff, with the
+clock caveat and PLL derate steps in `docs/RELEASE-48MHZ.md`;
+full timing record in `docs/GOWIN-RESULTS.md`. 50 MHz closure
+(vector exp pipeline and/or timing-driven PnR) is future work,
+not a release gate.
+
 Pre-Gowin slice complete 23 Dec 2026 (Jeff: "there should only be
 gowin left when the board arrives"). Full account:
 `docs/PRE-GOWIN-STATUS.md`; board evidence/checklist:

@@ -233,3 +233,12 @@ PR1014 (clk50_d generic routing) still present.
   interpolation multiply), same protocol-preserving pattern.
   Timing-driven PnR (2/1/1) also still owed for a verdict run;
   faster settings prove fit/bitstream only.
+
+### Release decision, 24 Dec 2026
+
+Jeff: release at 48 MHz with the caveat, as with F00 at
+9 MHz. `docs/RELEASE-48MHZ.md` is the release note. The
+48.048 MHz figure is Fmax under a 50 MHz constraint; the
+board clock is still 50 MHz, so a PLL derate to 48 MHz (or
+lower, for margin) plus a clean rerun is required before
+programming. No 50 MHz closure claim.
