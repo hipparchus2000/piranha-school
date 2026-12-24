@@ -62,9 +62,14 @@ measured **Fmax 48.048 MHz** in Gowin (50 MHz constraint, 23
 violated endpoints, bitstream generated, not programmed, no
 board yet). Released at measured speed per Jeff, with the
 clock caveat and PLL derate steps in `docs/RELEASE-48MHZ.md`;
-full timing record in `docs/GOWIN-RESULTS.md`. 50 MHz closure
+full timing record in `docs/GOWIN-RESULTS.md`. Plainly: the
+generated bitstream is still clocked from the board's 50 MHz
+oscillator, so it is timing-violating as generated — a real
+48 MHz (or 45 MHz for margin) bitstream needs the Gowin PLL
+derate and a clean rerun before programming. 50 MHz closure
 (vector exp pipeline and/or timing-driven PnR) is future work,
-not a release gate.
+not a release gate. Parked for a week from 24 December 2026;
+the Tang Mega board had not arrived.
 
 Pre-Gowin slice complete 23 Dec 2026 (Jeff: "there should only be
 gowin left when the board arrives"). Full account:
@@ -91,7 +96,8 @@ gowin left when the board arrives"). Full account:
   plausible-fit indication only, not a fit claim. Nano history
   preserved (8,682 LUT, does not
   fit Nano 9K; Nano demoted to optional smoke test, fit work
-  stopped). No Fmax/fit/tok/s claim without Gowin PnR + hardware.
+  stopped). Gowin PnR has since measured Fmax 48.048 MHz
+  (above); no tok/s claim without hardware.
 - Local model: Qwen2.5-0.5B/1.5B exact accounting, FP4 g32 bytes,
   KV, golden layer-slice vectors; decode estimate 13.86 tok/s
   (0.5B, assumed 100 MHz + 4 GB/s DDR, DDR-bound) — estimate, not
@@ -102,10 +108,10 @@ gowin left when the board arrives"). Full account:
   MoE expert touch 0.44–0.49x at batch 64 vs the old model) are
   applied in the token-cost model
   (`variants/datacentre/SIMULATOR.md`, `RESULTS.md`).
-- Remaining: Gowin trial with board, B/C + revision ID, DDR3 IP
-  generation/binding + bandwidth measurement, SD CS pin
-  confirmation, physical bring-up. Exact blockers in
-  PRE-GOWIN-STATUS.
+- Remaining: PLL derate + clean rerun, board arrival, B/C +
+  revision ID, DDR3 IP generation/binding + bandwidth
+  measurement, SD CS pin confirmation, physical bring-up.
+  Exact blockers in PRE-GOWIN-STATUS.
 - Repo: https://github.com/hipparchus2000/piranha-school
 
 ## Licence
