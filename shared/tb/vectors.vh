@@ -14,5 +14,5 @@ localparam signed [31:0] EXP_RED_MAX_0 = 32'sd1936;
 localparam signed [31:0] EXP_RED_SUM_1 = -32'sd1328;
 localparam signed [31:0] EXP_RED_MAX_1 = 32'sd2896;
 localparam signed [31:0] EXP_RED_SUM_DEFECT = -32'sd672;
-localparam EXP_RUN_CYCLES = 10;
-localparam EXP_CLUSTER_RUN_CYCLES = 15;
+localparam EXP_RUN_CYCLES = 14;
+localparam EXP_CLUSTER_RUN_CYCLES = 19;

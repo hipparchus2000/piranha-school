@@ -63,7 +63,7 @@ gowin left when the board arrives"). Full account:
 `docs/TANG-MEGA-BOARD.md`.
 
 - RTL is **Verilog only** (Jeff, 23 Dec 2026). Verified: shared
-  golden 6 tests, cluster TB PASS (RUN 15 cycles K=64/batch=2),
+  golden 6 tests, cluster TB PASS (RUN 19 cycles K=64/batch=2),
   board TBs PASS (uart/crc, host protocol, descriptor/DDR adapter,
   SD SPI, board top, bring-up banner/echo), local Qwen model 31
   tests, datacentre 48 tests (26 token-cost + 22 simulator), host

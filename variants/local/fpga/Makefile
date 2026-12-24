@@ -12,10 +12,15 @@ BOARD_RTL = rtl/board/reset_sync.v rtl/board/crc32_byte.v \
       rtl/board/sd_spi_host.v rtl/board/tang_mega_board_top.v \
       board/rtl/piranha_stage1_top.v
 
-.PHONY: sim sim-ctrl sim-wide sim-layer sim-vec sim-all test board-test board-check host-test model-test synth-nano synth-mega synth-stage1 vectors clean
+.PHONY: sim sim-tile sim-ctrl sim-wide sim-layer sim-vec sim-all test board-test board-check host-test model-test synth-nano synth-mega synth-stage1 vectors clean
 sim: vectors
 	iverilog -g2005 -I $(SHARED)/tb -o /tmp/tb_cluster.vvp $(RTL) $(SHARED)/tb/tb_cluster.v
 	vvp /tmp/tb_cluster.vvp
+
+sim-tile:
+	iverilog -g2005 -o /tmp/tb_tile_pipe.vvp $(SHARED)/rtl/piranha_tile.v \
+		$(SHARED)/tb/tb_tile_pipe.v
+	vvp /tmp/tb_tile_pipe.vvp
 
 sim-ctrl:
 	iverilog -g2005 -o /tmp/tb_controller.vvp $(SHARED)/rtl/f00_cluster_ctrl.v $(SHARED)/tb/tb_controller.v
@@ -29,7 +34,7 @@ sim-layer: vectors
 	iverilog -g2005 -I $(SHARED)/tb -o /tmp/tb_layer_seq.vvp $(RTL) $(SHARED)/tb/tb_layer_seq.v
 	vvp /tmp/tb_layer_seq.vvp
 
-sim-all: sim sim-ctrl sim-wide sim-layer sim-vec
+sim-all: sim sim-tile sim-ctrl sim-wide sim-layer sim-vec
 
 sim-vec:
 	iverilog -g2005 -o /tmp/tb_vector_unit.vvp \

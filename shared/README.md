@@ -8,7 +8,10 @@ variant directories instead of growing flags here.
   (multiplier-free shift/add FP4 product; FP8-weight mode LANES/2
   multipliers), private weight/activation BRAM, lane sequencer FSM
   (bounded loops, event wait, precision/scale config, defect disable),
-  chunk-outer/batch-inner weight-stationary loop. Parameterised LANES/
+  chunk-outer/batch-inner weight-stationary loop, 5-stage MAC
+  pipeline (operand capture -> products -> partial sums -> dot ->
+  accumulate; 1 chunk/cycle throughput, RUN latency +4 vs the
+  pre-pipeline design, golden.py run_cycles). Parameterised LANES/
   depths: local variant uses 8–16 lanes, datacentre design point is
   256 MAC/tile in silicon (same sequencer/descriptor contract).
   Arithmetic labelled fixed-point emulation: FP4 E2M1 × FP8 E4M3 →

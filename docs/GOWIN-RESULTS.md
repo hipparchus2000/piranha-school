@@ -23,6 +23,23 @@ owed). Trial only, nothing programmed.
   (88,507 LUT+ALU) was far pessimistic vs Gowin 7,497 —
   memories infer to BSRAM and MACs pack efficiently.
 
+## Stage 1 rerun (faster PnR) — timing FAIL, MAC path
+
+- PnR completed with faster settings. Fmax 13.905 MHz vs 50 MHz.
+  Worst path: tile `w_mem` DO -> `acc_packed`, 71.925 ns,
+  57 logic levels — the combinational BRAM-out -> FP decode ->
+  16-lane serial dot-product add chain -> accumulator register.
+  (Synthesis of this larger stage-1: logic 44,050/138,240 = 31.9%,
+  BSRAM 128/340, per the rerun synthesis report.)
+- Fix implemented: 5-stage MAC pipeline in `piranha_tile.v`
+  (operand capture / decode+products / 4 partial sums / dot /
+  accumulate, batch-tagged). Throughput unchanged 1 chunk/cycle;
+  RUN latency +4 cycles measured (golden run_cycles k*batch+6,
+  cluster RUN K=64/batch2 = 19 cycles); protocol, arithmetic and product
+  truncation bit-identical. Tile TB `tb_tile_pipe.v` covers
+  batch-1 same-accumulator hazard, batch-2 tags, FP8-weight mode.
+- Next-worst path unknown until timing-driven rerun (below).
+
 ## Fixes implemented in slice/board-layer-vector (awaiting Gowin rerun)
 
 1. **Pipelined reduction** (`piranha_cluster.v`): REDUCE snapshots
@@ -75,3 +92,23 @@ mask) exist for Gowin scaling trials; board top stays NTILE<=8.
 Rerun stage 1 NTILE=8 (then ladder) on PC; pass = Fmax >= 50 MHz,
 setup/hold clean, exact 8 pins. Capture next-worst path, logic/
 FF/BSRAM/DSP/PLL, PR1014 presence, clock_route_order used.
+
+### Timing-driven rerun pack (MAC-pipelined)
+
+Do NOT use the faster PnR settings for the verdict run; they were
+for turnaround only. Timing-driven = build.tcl defaults
+PLACE_OPTION=2 ROUTE_OPTION=1 CLOCK_ROUTE_ORDER=1, global_freq 50.
+On the PC, from the extracted pack root:
+
+    set DEVICE_VERSION=B
+    set DESIGN=stage1
+    set NTILE=8
+    gw_sh variants\local\fpga\board\gowin\build.tcl
+
+(or `make gowin DEVICE_VERSION=B DESIGN=stage1 NTILE=8` in
+variants/local/fpga/board where make exists). B provisional until
+board marking read. Synthesis + PnR + bitstream generation only —
+do not program. Report: Fmax, setup/hold violations + TNS, worst
+path endpoints/delay/logic levels, logic/FF/CLS/BSRAM/DSP, PR1014,
+bitstream size. If Fmax still <50 MHz, the worst path decides the
+next pipeline cut; do not relax the 50 MHz constraint to pass.

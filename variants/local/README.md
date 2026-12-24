@@ -52,7 +52,7 @@ Pre-Gowin slice 23 Dec 2026; full account in
   SD SPI host. Testbenches PASS (Icarus): uart_crc, host_proto,
   desc_ddr, sd_spi, board_top, bring-up banner/echo, stage-1
   end-to-end LAYER slice, vector unit directed/randomised vs
-  float reference. Cluster TB PASS, RUN 15 cycles K=64/batch=2/
+  float reference. Cluster TB PASS, RUN 19 cycles K=64/batch=2/
   4 tiles. Verilog only.
 - Stages for Gowin (`fpga/board/`): stage 0 bring-up top, stage 1
   full design same pins, DDR IF on 32 KiB SRAM (layer slices run

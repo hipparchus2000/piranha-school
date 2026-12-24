@@ -86,15 +86,19 @@ def pack_act_half(batch: int, chunk: int, half: int) -> int:
 def run_cycles(k_chunks: int, batch: int) -> int:
     """Tile RUN cycles start->done pulse, as counted in the testbench.
 
-    Sequencer: 1 prime cycle (BRAM prefetch) + k_chunks*batch MAC cycles
-    (1 chunk/cycle, weight chunk reused across batch) + 1 done cycle.
-    Cluster adds cfg/start/finish overhead; TB measures both and prints.
+    Sequencer: 1 prime cycle (BRAM prefetch) + k_chunks*batch issue
+    cycles (1 chunk/cycle into the 5-stage MAC pipeline, weight chunk
+    reused across batch) + 4 drain cycles + 1 done cycle. Pipeline
+    added after the Gowin stage-1 rerun timing fail (combinational
+    w_mem->dot->acc 71.925 ns, Fmax 13.905 MHz); throughput unchanged,
+    latency +4 (measured). Cluster adds cfg/start/finish overhead; TB measures
+    both and prints.
     """
     if k_chunks < 0 or batch < 1:
         raise ValueError("k_chunks >= 0 and batch >= 1 required")
     if k_chunks == 0:
         return 1
-    return k_chunks * batch + 2
+    return k_chunks * batch + 6
 
 
 def cluster_run_cycles(k_chunks: int, batch: int) -> int:

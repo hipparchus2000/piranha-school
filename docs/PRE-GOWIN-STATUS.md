@@ -11,7 +11,7 @@ test only.
 Tests (Icarus Verilog 12.0, Yosys 0.33, Verilator 5.020, Python 3.12):
 
 - Shared golden+vector: 18 tests OK. RTL testbenches PASS:
-  cluster (RUN 15 cycles K=64/batch=2/4 tiles; pipelined REDUCE
+  cluster (RUN 19 cycles K=64/batch=2/4 tiles; pipelined REDUCE
   latency-checked 5 cycles NTILE=4), controller, wide-mask
   NTILE=16/32, layer sequencer, vector unit (directed +
   randomised vs float reference, stated tolerances).

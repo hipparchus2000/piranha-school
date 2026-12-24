@@ -16,6 +16,16 @@
 // chunk is fetched once and applied to cfg_batch activation vectors
 // (accumulators per sequence), so weight BRAM traffic is amortised over
 // the batch exactly as HBM traffic is in the datacentre design.
+//
+// MAC pipeline (Gowin stage-1 rerun timing fix, 23 Dec 2026): the old
+// combinational w_mem DO -> decode -> 16-lane serial dot -> acc_packed
+// path was 71.925 ns / 57 logic levels (Fmax 13.905 MHz). It is now
+// five registered stages, throughput unchanged at 1 chunk/cycle:
+//   1 operand capture (isolates BRAM DO)   2 decode + per-lane product
+//   3 four partial sums (2 add levels)     4 dot sum (2 add levels)
+//   5 accumulator add (tagged by batch index)
+// Protocol unchanged (cfg/start/busy/done/acc readback); RUN latency
+// grows by 4 cycles measured (golden.py run_cycles).
 `timescale 1ns/1ps
 module piranha_tile #(
     parameter LANES  = 16,
@@ -136,26 +146,73 @@ module piranha_tile #(
         end
     endfunction
 
-    reg signed [31:0] dot;
+    // ---- MAC pipeline stage 1: operand capture ----
+    // Registered copies of the BRAM outputs so no combinational logic
+    // sits on w_mem/a_mem DO. Tags travel with the chunk.
+    reg [LANES*4-1:0] op_w;
+    reg [LANES*8-1:0] op_a;
+    reg        op_valid, op_last, op_precision;
+    reg [2:0]  op_bidx;
+
+    // ---- stage 2: decode + per-lane products (parallel, registered) ----
+    // Product width/truncation identical to the pre-pipeline design
+    // (15-bit signed; FP8xFP8 products truncate as before).
+    reg [LANES*15-1:0] prod_packed;
+    reg        prod_valid, prod_last;
+    reg [2:0]  prod_bidx;
     integer i;
-    reg signed [14:0] prod;
+    reg signed [14:0] prod_c;
+    reg [LANES*15-1:0] prod_next;
     always @* begin
-        dot = 32'sd0;
+        prod_next = {(LANES*15){1'b0}};
         for (i = 0; i < LANES; i = i + 1) begin
-            if (!precision_r) begin
-                prod = prod_fp4(w_word[i*4 +: 4],
-                                dec_fp8(a_word[i*8 +: 8]));
-                dot = dot + prod;
+            if (!op_precision) begin
+                prod_c = prod_fp4(op_w[i*4 +: 4],
+                                  dec_fp8(op_a[i*8 +: 8]));
             end else if (i < LANES/2) begin
-                prod = dec_fp8(w_word[i*8 +: 8]) * dec_fp8(a_word[i*8 +: 8]);
-                dot = dot + prod;
+                prod_c = dec_fp8(op_w[i*8 +: 8]) *
+                         dec_fp8(op_a[i*8 +: 8]);
+            end else begin
+                prod_c = 15'sd0;
             end
+            prod_next[i*15 +: 15] = prod_c;
         end
+    end
+
+    // ---- stage 3: LANES/4 partial sums (two pairwise add levels) ----
+    localparam NGROUP = LANES/4;
+    reg [NGROUP*17-1:0] sum_packed;
+    reg        sum_valid, sum_last;
+    reg [2:0]  sum_bidx;
+    integer g;
+    reg signed [16:0] sum_c;
+    reg [NGROUP*17-1:0] sum_next;
+    always @* begin
+        sum_next = {(NGROUP*17){1'b0}};
+        for (g = 0; g < NGROUP; g = g + 1) begin
+            sum_c = $signed(prod_packed[(g*4+0)*15 +: 15]) +
+                    $signed(prod_packed[(g*4+1)*15 +: 15]) +
+                    $signed(prod_packed[(g*4+2)*15 +: 15]) +
+                    $signed(prod_packed[(g*4+3)*15 +: 15]);
+            sum_next[g*17 +: 17] = sum_c;
+        end
+    end
+
+    // ---- stage 4: dot sum over partials (registered) ----
+    reg signed [19:0] dot_r;
+    reg        dot_valid, dot_last;
+    reg [2:0]  dot_bidx;
+    integer h;
+    reg signed [19:0] dot_next;
+    always @* begin
+        dot_next = 20'sd0;
+        for (h = 0; h < NGROUP; h = h + 1)
+            dot_next = dot_next + $signed(sum_packed[h*17 +: 17]);
     end
 
     // ---- sequencer ----
     localparam S_IDLE = 3'd0, S_WAIT = 3'd1, S_PRIME = 3'd2,
-               S_RUN = 3'd3, S_DONE = 3'd4;
+               S_RUN = 3'd3, S_DONE = 3'd4, S_DRAIN = 3'd5;
     reg [2:0] state;
     reg [15:0] w_base_r, a_base_r, k_chunks_r;
     reg [3:0]  batch_r;
@@ -170,6 +227,50 @@ module piranha_tile #(
 
     wire signed [31:0] acc_sel_val = acc_packed[acc_sel*32 +: 32];
     assign acc_out = acc_sel_val >>> scale_shift_r;
+
+    // Issue = one chunk presented to pipeline stage 1 per S_RUN cycle.
+    wire        issue_valid = (state == S_RUN);
+    wire        issue_last  = (chunk + 16'd1 >= k_chunks_r) &&
+                              (bidx + 4'd1 >= batch_r);
+    wire        start_accept = (state == S_IDLE) && start;
+
+    // Pipeline registers + stage 5 accumulator add. Sole driver of
+    // acc_packed. Back-to-back chunks for the same batch index are
+    // safe: stage 5 retires one chunk per cycle in issue order.
+    always @(posedge clk) begin
+        if (rst || start_accept) begin
+            op_valid <= 1'b0; prod_valid <= 1'b0;
+            sum_valid <= 1'b0; dot_valid <= 1'b0;
+            op_last <= 1'b0; prod_last <= 1'b0;
+            sum_last <= 1'b0; dot_last <= 1'b0;
+            op_bidx <= 3'd0; prod_bidx <= 3'd0;
+            sum_bidx <= 3'd0; dot_bidx <= 3'd0;
+            op_precision <= 1'b0;
+            if (rst || start_accept)
+                acc_packed <= {(BMAX*32){1'b0}};
+        end else begin
+            // stage 1: capture BRAM outputs + tags
+            op_valid <= issue_valid;
+            op_last  <= issue_last;
+            op_bidx  <= bidx[2:0];
+            op_precision <= precision_r;
+            op_w <= w_word;
+            op_a <= a_word;
+            // stage 2: products
+            prod_valid <= op_valid; prod_last <= op_last;
+            prod_bidx  <= op_bidx;  prod_packed <= prod_next;
+            // stage 3: partial sums
+            sum_valid <= prod_valid; sum_last <= prod_last;
+            sum_bidx  <= prod_bidx;  sum_packed <= sum_next;
+            // stage 4: dot
+            dot_valid <= sum_valid; dot_last <= sum_last;
+            dot_bidx  <= sum_bidx;  dot_r <= dot_next;
+            // stage 5: accumulate
+            if (dot_valid)
+                acc_packed[dot_bidx*32 +: 32] <=
+                    $signed(acc_packed[dot_bidx*32 +: 32]) + dot_r;
+        end
+    end
 
     // Fetch addresses are incremental counters (no address multipliers):
     // chunk-outer/batch-inner, so a_addr steps by k_chunks within a chunk
@@ -205,7 +306,6 @@ module piranha_tile #(
             batch_r <= 4'd1; precision_r <= 1'b0;
             wait_event_r <= 1'b0; scale_shift_r <= 0;
             w_rd_addr <= 0; a_rd_addr <= 0;
-            acc_packed <= {(BMAX*32){1'b0}};
         end else begin
             done <= 1'b0;
             if (cfg_valid && state == S_IDLE) begin
@@ -221,7 +321,6 @@ module piranha_tile #(
                 S_IDLE: begin
                     busy <= 1'b0;
                     if (start) begin
-                        acc_packed <= {(BMAX*32){1'b0}};
                         chunk <= 0; bidx <= 0; idx <= 0;
                         if (disable_tile || k_chunks_r == 0) begin
                             state <= S_DONE; busy <= 1'b1;
@@ -268,12 +367,10 @@ module piranha_tile #(
                     state <= S_RUN;
                 end
                 S_RUN: begin
-                    // One MAC chunk per cycle; BRAM prefetches ahead.
-                    acc_packed[bidx*32 +: 32] <=
-                        $signed(acc_packed[bidx*32 +: 32]) + dot;
-                    if (chunk + 16'd1 >= k_chunks_r &&
-                        bidx + 4'd1 >= batch_r) begin
-                        state <= S_DONE;
+                    // Issue one MAC chunk per cycle into the pipeline;
+                    // BRAM prefetches ahead. Last issue -> drain.
+                    if (issue_last) begin
+                        state <= S_DRAIN;
                     end else begin
                         idx <= idx + 16'd1;
                         chunk <= next_chunk; bidx <= next_b;
@@ -288,6 +385,12 @@ module piranha_tile #(
                             fetch_a_addr <= a_base_r + fetch_next_chunk;
                         end
                     end
+                end
+                S_DRAIN: begin
+                    // Final chunk retires at stage 5 on the edge where
+                    // dot_valid && dot_last; acc is final after it.
+                    if (dot_valid && dot_last)
+                        state <= S_DONE;
                 end
                 S_DONE: begin
                     done <= 1'b1; busy <= 1'b0; state <= S_IDLE;

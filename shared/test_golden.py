@@ -47,9 +47,9 @@ class TestDecode(unittest.TestCase):
 class TestCycles(unittest.TestCase):
     def test_run_cycles(self):
         self.assertEqual(golden.run_cycles(0, 1), 1)
-        self.assertEqual(golden.run_cycles(4, 2), 10)
-        self.assertEqual(golden.cluster_run_cycles(4, 2), 15)
-        self.assertEqual(golden.run_cycles(1, 1), 3)
+        self.assertEqual(golden.run_cycles(4, 2), 14)
+        self.assertEqual(golden.cluster_run_cycles(4, 2), 19)
+        self.assertEqual(golden.run_cycles(1, 1), 7)
         for args in ((-1, 1), (-2, 1), (4, 0), (4, -1)):
             with self.assertRaises(ValueError):
                 golden.run_cycles(*args)
