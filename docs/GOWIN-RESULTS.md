@@ -207,3 +207,29 @@ do not program. Report: Fmax, setup/hold violations + TNS, worst
 path endpoints/delay/logic levels, logic/FF/CLS/BSRAM/DSP, PR1014,
 bitstream size. If Fmax still <50 MHz, the worst path decides the
 next pipeline cut; do not relax the 50 MHz constraint to pass.
+
+### Payload-address pipelined rerun, 24 Dec 2026
+
+Stage1 NTILE=8, device B provisional, faster PnR 0/0/0 (same
+basis as the 42.705 MHz run), 50 MHz constraint, Gowin
+Education 1.9.11.03 on Jeff's PC, pack
+`piranha-stage1-payloadpipe.tar.gz`, extracted to
+`piranha-payloadpipe\`. PnR completed, bitstream generated
+(`piranha_stage1.fs` 41,725,537 bytes), **not programmed**.
+PR1014 (clk50_d generic routing) still present.
+
+- **Fmax 48.048 MHz** (was 42.705), still short of 50.
+- Setup TNS **-8.714 ns / 23 endpoints** (was -95.314 / 89);
+  hold clean, TNS 0.000 / 0.
+- Worst path now in the vector unit, not the controller:
+  slack -0.812 ns, delay 26.013 ns, from
+  `u_board/u_vec/gowin_add_SDPB_mem_a...` through
+  `ser_a_4`/`exp_diff_4/5`/`exp_interp_3/6` (exp LUT +
+  interpolation chain). The controller-index ->
+  payload-address path that capped the previous run is gone
+  from the top paths; the payload-address register did its job.
+- Next cut, if pursued: pipeline the vector exp path
+  (register between exp_diff and exp_interp, or split the
+  interpolation multiply), same protocol-preserving pattern.
+  Timing-driven PnR (2/1/1) also still owed for a verdict run;
+  faster settings prove fit/bitstream only.
