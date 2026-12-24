@@ -13,7 +13,7 @@ Model structure, per decode token (batch 1, the local design point):
 * Compute cycles are counted the way the RTL actually runs a GEMV:
   row-split across tiles, each tile doing ``lanes`` MACs/cycle over
   K in chunks, with the tile sequencer cost from ``shared/golden.py``
-  (``run_cycles(k_chunks, batch) = k_chunks*batch + 2``) and +5 cycles
+  (``run_cycles(k_chunks, batch) = k_chunks*batch + 6``) and +5 cycles
   cluster overhead per RUN descriptor (measured in the Icarus
   testbench at K=64/batch=2/4 tiles -- a simulation result, not
   hardware). Row counts that do not divide by the tile count waste
@@ -148,7 +148,7 @@ def gemv_cycles(rows: int, cols: int, hw: Hardware, batch: int = 1) -> dict:
     _check("batch", batch, 1, 1_000_000, integer=True)
     waves = -(-rows // hw.tiles)
     k_chunks = -(-cols // hw.lanes)
-    tile_cycles = waves * (k_chunks * batch + 2)
+    tile_cycles = waves * (k_chunks * batch + 6)
     overhead = CLUSTER_OVERHEAD_CYCLES * hw.descriptors_per_op
     useful_macs = rows * cols * batch
     return {

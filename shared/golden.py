@@ -431,6 +431,43 @@ def vec_residual(xs, ys) -> list:
 # is final.
 VEC_CKSUM_PIPE_LATENCY = 2
 
+# Shared-multiplier pipeline (piranha_vector_unit.v mul_phase):
+# a multiplier micro-step takes 3 cycles (capture operands ->
+# capture product -> FSM consumes mul_prod_r; Gowin mem_b DO ->
+# work_word timing fix), i.e. VEC_MUL_PIPE_LATENCY extra cycles
+# per multiplier micro-step vs the combinational multiplier.
+# Arithmetic is bit-identical (same operands/product/rounding);
+# multiplier throughput is one micro-step per 3 cycles, not
+# preserved (serial dependent micro-steps; the vector unit is
+# not the throughput bottleneck). Lane loops run over whole
+# VEC_LANES-wide words, masked lanes included, so counts use
+# ceil(n/VEC_LANES)*VEC_LANES lane steps. RMSNorm also pays
+# 22 isqrt trial multiplies; RoPE pays 4 multiplies per pair
+# lane (n/2 lanes); softmax only its apply pass multiplies
+# (max/exp-sum do not); residual/KV never multiply.
+VEC_LANES = 4
+VEC_MUL_PIPE_LATENCY = 2
+
+
+def vec_mul_pipe_extra_cycles(op: int, n: int) -> int:
+    """Extra op latency from the multiplier pipeline, by op/n."""
+    _check_range("op", op, VEC_OP_RMSNORM, VEC_OP_SILU)
+    _check_range("n", n, 1, 256)
+    lane_steps = ((n + VEC_LANES - 1) // VEC_LANES) * VEC_LANES
+    if op == VEC_OP_RMSNORM:
+        steps = lane_steps + 22 + 2 * lane_steps
+    elif op == VEC_OP_ROPE:
+        if n % (2 * VEC_LANES):
+            raise ValueError("rope n must be a multiple of 2*VEC_LANES")
+        steps = 4 * (n // 2)
+    elif op in (VEC_OP_KV_APPEND, VEC_OP_RESIDUAL):
+        steps = 0
+    elif op == VEC_OP_SWIGLU:
+        steps = 2 * lane_steps
+    else:  # softmax apply, silu
+        steps = lane_steps
+    return VEC_MUL_PIPE_LATENCY * steps
+
 
 def vec_out_checksum_update(checksum: int, word: int) -> int:
     """One out_checksum fold of a 64-bit (LANES=4) scratch word."""

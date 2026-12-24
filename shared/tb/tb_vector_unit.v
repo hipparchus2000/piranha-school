@@ -177,6 +177,9 @@ module tb_vector_unit;
         load_bank(0,0,8); load_bank(1,1,4); load_bank(2,2,4);
         run_op(4'd2, 8);
         expect_cksum(32'hc67811e0, "cksum rope n=8");
+        // 58 = 26 pre-multiplier-pipeline + 32 (16 mul micro-steps
+        // x VEC_MUL_PIPE_LATENCY; golden vec_mul_pipe_extra_cycles)
+        check(last_op_cycles == 58, "rope n=8 cycles 26+32 mul pipe");
         // KV append n=6: two masked beat folds.
         for (i=0;i<8;i=i+1) in_a[i]=100+i;
         load_bank(0,0,8);
@@ -189,6 +192,8 @@ module tb_vector_unit;
         in_b[0]=1024; in_b[1]=1024; in_b[2]=512; in_b[3]=2048;
         load_bank(0,0,4); load_bank(1,1,4);
         run_op(4'd1, 4); check(!err_sticky, "rms4 no err");
+        // 192 = 124 + 68 (4 sumsq + 22 isqrt + 8 apply mul steps)
+        check(last_op_cycles == 192, "rms4 cycles 124+68 mul pipe");
         read_a(4);
         expect_a(0,836,"rms4"); expect_a(1,-836,"rms4");
         expect_a(2,836,"rms4"); expect_a(3,0,"rms4");
@@ -224,7 +229,10 @@ module tb_vector_unit;
 
         // ---- directed softmax ----
         in_a[0]=0; in_a[1]=1024; in_a[2]=2048; in_a[3]=-1024;
-        load_bank(0,0,4); run_op(4'd4, 4); read_a(4);
+        load_bank(0,0,4); run_op(4'd4, 4);
+        // 95 = 87 + 8 (4 apply mul steps; max/exp-sum unchanged)
+        check(last_op_cycles == 95, "softmax4 cycles 87+8 mul pipe");
+        read_a(4);
         expect_a(0,89,"softmax"); expect_a(1,243,"softmax");
         expect_a(2,659,"softmax"); expect_a(3,33,"softmax");
         in_a[0]=32767; in_a[1]=-32768; in_a[2]=-32768; in_a[3]=0;
@@ -236,7 +244,10 @@ module tb_vector_unit;
         // ---- SiLU / SwiGLU / residual directed + saturate ----
         in_a[0]=0; in_a[1]=1024; in_a[2]=-1024; in_a[3]=8192;
         in_a[4]=-8192; in_a[5]=32767; in_a[6]=-32768; in_a[7]=0;
-        load_bank(0,0,8); run_op(4'd7, 7); read_a(8);
+        load_bank(0,0,8); run_op(4'd7, 7);
+        // 56 = 40 + 16 (8 lane mul steps, masked lane included)
+        check(last_op_cycles == 56, "silu7 cycles 40+16 mul pipe");
+        read_a(8);
         expect_a(0,0,"silu"); expect_a(1,749,"silu");
         expect_a(2,-275,"silu"); expect_a(3,8189,"silu");
         expect_a(4,-3,"silu"); expect_a(5,32767,"silu sat");
@@ -244,7 +255,11 @@ module tb_vector_unit;
         in_a[0]=1024; in_a[1]=-2048; in_a[2]=0; in_a[3]=4096;
         in_b[0]=2048; in_b[1]=1024; in_b[2]=8192; in_b[3]=-512;
         load_bank(0,0,4); load_bank(1,1,4);
-        run_op(4'd6, 4); read_a(4);
+        run_op(4'd6, 4);
+        // 42 = 26 + 16 (2 mul micro-steps x 4 lanes; this is the
+        // mem_b -> work_word path the pipeline cuts)
+        check(last_op_cycles == 42, "swiglu4 cycles 26+16 mul pipe");
+        read_a(4);
         expect_a(0,1498,"swiglu"); expect_a(1,-244,"swiglu");
         expect_a(2,0,"swiglu"); expect_a(3,-2011,"swiglu");
         in_a[0]=32767; in_a[1]=-32768; in_a[2]=100; in_a[3]=-100;

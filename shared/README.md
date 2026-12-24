@@ -34,7 +34,11 @@ variant directories instead of growing flags here.
   addressing. `out_checksum` fold is a 3-stage pipeline (word
   capture -> low+high partial -> rotl5+partial; bit-identical
   recurrence, done +2 cycles while it drains, golden
-  `vec_out_checksum_update`). Board descriptor mux starts it on
+  `vec_out_checksum_update`). The shared 33x33 multiplier is
+  likewise 3-cycle pipelined (operand capture -> product
+  capture -> FSM consume; bit-identical arithmetic, +2 cycles
+  per multiplier micro-step, golden
+  `vec_mul_pipe_extra_cycles`). Board descriptor mux starts it on
   OP_VEC and holds completion until it finishes.
 - `golden.py` / `test_golden.py` / `test_vector.py` — host golden
   model mirroring RTL arithmetic (incl. bit-exact `vec_*`) and

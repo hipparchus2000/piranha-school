@@ -91,6 +91,30 @@ class TestDirected(unittest.TestCase):
             with self.assertRaises(ValueError):
                 g.vec_out_checksum_update(*bad)
 
+    def test_mul_pipe_latency(self):
+        # 3-cycle multiplier pipeline (operand capture -> product
+        # capture -> consume; Gowin mem_b DO -> work_word fix):
+        # +2 cycles per multiplier micro-step, arithmetic
+        # bit-identical (directed values above unchanged, TB
+        # cycle checks in tb_vector_unit.v use these deltas).
+        self.assertEqual(g.VEC_MUL_PIPE_LATENCY, 2)
+        cases = {(g.VEC_OP_RMSNORM, 4): 68,    # 4 sumsq+22 isqrt+8 apply
+                 (g.VEC_OP_RMSNORM, 5): 92,    # masked lanes still step
+                 (g.VEC_OP_ROPE, 8): 32,       # 4 mul x 4 pair lanes
+                 (g.VEC_OP_SOFTMAX, 4): 8,     # apply pass only
+                 (g.VEC_OP_SILU, 7): 16,       # 8 lane steps
+                 (g.VEC_OP_SWIGLU, 4): 16,     # 2 mul x 4 lanes
+                 (g.VEC_OP_RESIDUAL, 8): 0,
+                 (g.VEC_OP_KV_APPEND, 6): 0,
+                 (g.VEC_OP_RMSNORM, 256): 1580,
+                 (g.VEC_OP_SWIGLU, 256): 1024}
+        for (op, n), extra in cases.items():
+            self.assertEqual(g.vec_mul_pipe_extra_cycles(op, n), extra,
+                             (op, n))
+        for op, n in ((0, 4), (8, 4), (1, 0), (1, 257), (2, 6)):
+            with self.assertRaises(ValueError):
+                g.vec_mul_pipe_extra_cycles(op, n)
+
     def test_kv_addr(self):
         self.assertEqual(
             g.kv_append_addr(0x100000, 2, 1, 5, 64, 2, 128), 0x114280)

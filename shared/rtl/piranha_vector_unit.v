@@ -6,7 +6,8 @@
 // LANES-wide scratch word, exp/sigmoid LUTs are sync-read ROMs
 // (BRAM) read T[i] then T[i+1] serially. Vector ops are not the
 // throughput bottleneck next to the MAC array; a 256-element op
-// takes ~1-5 cycles/element depending on op. Elements are signed
+// takes a few cycles/element depending on op (multiplier
+// micro-steps are 3 cycles, see below). Elements are signed
 // 16-bit Q6.10 (range +-32, LSB 1/1024). Golden mirror:
 // shared/golden.py vec_* (bit-exact); float-reference tolerances
 // stated there (RMSNorm <=16 LSB, softmax/SiLU <=4, SwiGLU/RoPE
@@ -55,6 +56,27 @@
 // pulse is therefore 2 cycles later than before this pipeline.
 // Golden mirror: golden.py vec_out_checksum_update /
 // VEC_CKSUM_PIPE_LATENCY.
+//
+// The shared multiplier is pipelined the same way (next Gowin
+// stage-1 faster-PnR worst path was mem_b DO[15] -> work_word,
+// Fmax 36.592 MHz, worst slack -7.328 ns at 50 MHz: BRAM out ->
+// lane/operand mux -> 33x33 multiply -> rounding/saturate ->
+// work_word lane insert, all in one cycle). A multiplier
+// micro-step now takes three cycles: (1) capture the selected
+// operands into mul_a_r/mul_b_r, (2) capture the product into
+// mul_prod_r, (3) the original FSM step consumes mul_prod_r
+// (rounding/saturate/accumulate/write unchanged). The FSM
+// stalls during the capture cycles with state/sub/lane held,
+// so operands are stable and arithmetic is bit-identical: same
+// selection, same signed product, same downstream rounding.
+// Latency is +2 cycles per multiplier micro-step (golden
+// VEC_MUL_PIPE_LATENCY / vec_mul_pipe_extra_cycles: e.g.
+// SwiGLU n=4 +16, RoPE n=8 +32, RMSNorm n=4 +68 including the
+// 22 isqrt trials); multiplier throughput is one micro-step
+// per 3 cycles, not preserved -- the serial micro-steps are
+// dependent (tmp_r, silu_r, accumulator, isqrt trial) and this
+// unit is not the throughput bottleneck. Residual, KV, max,
+// exp-sum and LUT micro-steps are unchanged.
 `timescale 1ns/1ps
 module piranha_vector_unit #(
     parameter LANES = 4,
@@ -247,9 +269,28 @@ module piranha_vector_unit #(
     wire [16:0] sig_val_c = lut_t0 + sig_interp[16:0];
     wire use_exp_lut = (pass == P_EXP_SUM) || (pass == P_SM_APPLY);
 
-    // ---- one shared multiplier ----
+    // ---- one shared multiplier, 3-cycle pipelined (see header) ----
+    // mul_a/mul_b are the combinational operand select; the FSM
+    // stalls while mul_phase runs 0 (capture operands) then 1
+    // (capture product), and executes the original micro-step in
+    // phase 2 consuming mul_prod_r. mul_needed marks exactly the
+    // micro-steps that consume the product: isqrt trials, RoPE
+    // sub-steps, sum-of-squares, both RMSNorm-apply multiplies,
+    // and the final multiply of softmax-apply / SiLU / SwiGLU
+    // (sub>=3; LUT sub-steps 0..2 and exp-sum do not multiply
+    // through this unit, residual never does).
     reg signed [32:0] mul_a, mul_b;
-    wire signed [65:0] mul_prod = mul_a * mul_b;
+    reg signed [32:0] mul_a_r, mul_b_r;
+    reg signed [65:0] mul_prod_r;
+    wire signed [65:0] mul_prod = mul_prod_r;
+    reg [1:0] mul_phase;
+    wire mul_needed = (state == S_ISQRT) || (state == S_ROPE_EX) ||
+        (state == S_EX && ((pass == P_SUMSQ) ||
+                           (pass == P_RMS_APPLY) ||
+                           (((pass == P_SM_APPLY) ||
+                             (pass == P_ELEM)) &&
+                            (op_r != OP_RESIDUAL) && (sub >= 3'd3))));
+    wire mul_stall = mul_needed && (mul_phase != 2'd2);
     always @* begin
         mul_a = {{17{ser_a[15]}}, ser_a};
         mul_b = {{17{ser_b[15]}}, ser_b};
@@ -384,6 +425,8 @@ module piranha_vector_unit #(
             work_word <= {LANES*16{1'b0}}; work_hi <= {LANES*16{1'b0}};
             cksum_word_r <= {LANES*16{1'b0}}; cksum_word_valid <= 1'b0;
             cksum_partial_r <= 32'b0; cksum_partial_valid <= 1'b0;
+            mul_a_r <= 33'sd0; mul_b_r <= 33'sd0;
+            mul_prod_r <= 66'sd0; mul_phase <= 2'd0;
         end else begin
             done <= 1'b0;
             fsm_wr_en <= 1'b0;
@@ -396,6 +439,20 @@ module piranha_vector_unit #(
             if (cksum_partial_valid)
                 out_checksum <= cksum_rot + cksum_partial_r;
             cksum_word_valid <= 1'b0;
+            if (mul_stall) begin
+                // multiplier pipeline phases 0/1: FSM state, sub
+                // and lane are held (busy/kv outputs hold too),
+                // so the selected operands stay stable; the
+                // checksum pipeline above still drains.
+                if (mul_phase == 2'd0) begin
+                    mul_a_r <= mul_a; mul_b_r <= mul_b;
+                    mul_phase <= 2'd1;
+                end else begin
+                    mul_prod_r <= mul_a_r * mul_b_r;
+                    mul_phase <= 2'd2;
+                end
+            end else begin
+            mul_phase <= 2'd0;
             case (state)
                 S_IDLE: begin
                     busy <= 1'b0;
@@ -663,6 +720,7 @@ module piranha_vector_unit #(
                 end
                 default: state <= S_IDLE;
             endcase
+            end
         end
     end
 endmodule

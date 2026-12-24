@@ -68,6 +68,39 @@ owed). Trial only, nothing programmed.
   relaxed, and the next-worst path is unknown until the
   Gowin rerun measures it.
 
+## Stage 1 rerun (faster PnR, checksum-pipelined) — timing FAIL, vector multiplier path
+
+- Stage 1 NTILE=8, 50 MHz constraint unchanged. Fmax
+  36.592 MHz (up from 31.285 MHz pre-checksum-pipeline), worst
+  slack -7.328 ns. Worst path: vector-unit `mem_b` DO[15] ->
+  `work_word` — BRAM out -> lane/operand mux -> shared 33x33
+  multiplier -> rounding/saturate -> `work_word` lane insert,
+  all in one cycle (the SwiGLU final multiply is the direct
+  instance; every multiplier consumer shared the path).
+- Fix implemented: 3-cycle pipelined shared multiplier in
+  `piranha_vector_unit.v` (capture selected operands into
+  `mul_a_r`/`mul_b_r` -> capture product into `mul_prod_r` ->
+  original FSM micro-step consumes `mul_prod_r`), so no stage
+  contains more than one of {BRAM+mux, multiply,
+  rounding/saturate/insert}. The FSM stalls with state/sub/lane
+  held during the two capture cycles. Arithmetic and protocol
+  bit-identical (same operand selection, product and rounding;
+  directed + randomised TB values and checksums unchanged).
+- Latency: +2 cycles per multiplier micro-step (golden
+  `VEC_MUL_PIPE_LATENCY` / `vec_mul_pipe_extra_cycles`, exact
+  TB cycle checks): SwiGLU n=4 26->42, SiLU n=7 40->56,
+  softmax n=4 87->95 (apply pass only), RoPE n=8 26->58,
+  RMSNorm n=4 124->192 (includes 22 isqrt trial multiplies).
+  Multiplier throughput is one micro-step per 3 cycles, not
+  preserved: the serial micro-steps are dependent (tmp/silu/
+  accumulator/isqrt trial) and the vector unit is not the
+  throughput bottleneck next to the MAC array. Residual, KV,
+  max, exp-sum and LUT micro-steps are unchanged.
+- No 50 MHz closure claim: the constraint is not relaxed, and
+  the next-worst path (LUT interpolation, divider, KV address
+  calculation are candidates by construction) is unknown
+  until the Gowin rerun measures it.
+
 ## Fixes implemented in slice/board-layer-vector (awaiting Gowin rerun)
 
 1. **Pipelined reduction** (`piranha_cluster.v`): REDUCE snapshots
@@ -121,7 +154,7 @@ Rerun stage 1 NTILE=8 (then ladder) on PC; pass = Fmax >= 50 MHz,
 setup/hold clean, exact 8 pins. Capture next-worst path, logic/
 FF/BSRAM/DSP/PLL, PR1014 presence, clock_route_order used.
 
-### Timing-driven rerun pack (MAC- and checksum-pipelined)
+### Timing-driven rerun pack (MAC-, checksum- and multiplier-pipelined)
 
 Do NOT use the faster PnR settings for the verdict run; they were
 for turnaround only. Timing-driven = build.tcl defaults
