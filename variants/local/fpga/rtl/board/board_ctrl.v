@@ -186,6 +186,8 @@ module board_ctrl #(
     reg [15:0] vec_woff_r, vec_words_r;
     reg [63:0] vec_word_r;
     reg [2:0]  vec_rd_wait;
+    reg        pl_wait;   // 1-cycle priming for host_proto's
+                          // registered payload-read address stage
 
     wire [31:0] hdr32_0 = {hdr[3], hdr[2], hdr[1], hdr[0]};
     wire [31:0] hdr32_4 = {hdr[7], hdr[6], hdr[5], hdr[4]};
@@ -200,7 +202,7 @@ module board_ctrl #(
         ({17'b0, hdr[5], hdr[4]} * {25'b0, hdr[6]} * 33'd16);
 
     // load streaming is combinational from the payload buffer
-    assign ld_valid = (state == S_LOAD_STREAM);
+    assign ld_valid = (state == S_LOAD_STREAM) && !pl_wait;
     assign ld_addr  = load_base + (idx - 16'd4);
     assign ld_data  = pl_rd_data;
     assign ld_last  = (idx + 1'b1 >= len_r);
@@ -243,7 +245,7 @@ module board_ctrl #(
             vec_scr_wr_en <= 1'b0; vec_scr_rd_en <= 1'b0;
             vec_scr_bank <= 0; vec_scr_addr <= 0; vec_scr_wr_data <= 0;
             vec_bank_r <= 0; vec_woff_r <= 0; vec_words_r <= 0;
-            vec_word_r <= 0; vec_rd_wait <= 0;
+            vec_word_r <= 0; vec_rd_wait <= 0; pl_wait <= 1'b0;
             for (i = 0; i < 32; i = i + 1) hdr[i] <= 0;
             for (i = 0; i < 64; i = i + 1) rsp_mem[i] <= 0;
         end else begin
@@ -257,6 +259,7 @@ module board_ctrl #(
                     if (frm_valid) begin
                         op_r <= frm_op; len_r <= frm_len;
                         idx <= 0; pl_rd_addr <= 0; wait_cnt <= 0;
+                        pl_wait <= 1'b1;
                         state <= S_READ;
                     end
                 end
@@ -264,6 +267,9 @@ module board_ctrl #(
                 // PROMPT is scanned fully for count/last token. Dispatch
                 // is a separate state so the last captured byte is in hdr.
                 S_READ: begin
+                  if (pl_wait) begin
+                    pl_wait <= 1'b0;   // address stage priming
+                  end else begin
                     if (idx < len_r && idx < 32) hdr[idx[4:0]] <= pl_rd_data;
                     if (op_r == OP_PROMPT && idx >= 1 && idx < len_r) begin
                         // token32 LE: assemble last token byte by byte
@@ -281,7 +287,9 @@ module board_ctrl #(
                         state <= S_DISPATCH;
                     else begin
                         idx <= idx + 1'b1; pl_rd_addr <= idx + 1'b1;
+                        pl_wait <= 1'b1;
                     end
+                  end
                 end
                 S_DISPATCH: begin
                     idx <= 0;
@@ -376,6 +384,7 @@ module board_ctrl #(
                                         set_rsp(8'h83, 16'd8);
                                     end else begin
                                         idx <= 16'd4; pl_rd_addr <= 16'd4;
+                                        pl_wait <= 1'b1;
                                         state <= S_LOAD_STREAM;
                                     end
                                 end
@@ -524,6 +533,7 @@ module board_ctrl #(
                                     vec_words_r <= (len_r - 16'd3) >> 3;
                                     vec_word_r <= 64'b0;
                                     idx <= 16'd3; pl_rd_addr <= 16'd3;
+                                    pl_wait <= 1'b1;
                                     state <= S_VEC_LOAD;
                                 end
                             end
@@ -553,11 +563,13 @@ module board_ctrl #(
                         endcase
                 end
                 S_LOAD_STREAM: begin
-                    if (ld_ready) begin
+                    if (pl_wait) pl_wait <= 1'b0;
+                    else if (ld_ready) begin
                         if (idx + 1'b1 >= len_r) begin
                             wait_cnt <= 0; state <= S_LOAD_WAIT;
                         end else begin
                             idx <= idx + 1'b1; pl_rd_addr <= idx + 1'b1;
+                            pl_wait <= 1'b1;
                         end
                     end
                 end
@@ -668,6 +680,9 @@ module board_ctrl #(
                     else wait_cnt <= wait_cnt + 1'b1;
                 end
                 S_VEC_LOAD: begin
+                  if (pl_wait) begin
+                    pl_wait <= 1'b0;
+                  end else begin
                     // stream payload bytes into 64-bit scratch words
                     vec_word_r[((idx - 16'd3) & 16'd7) * 8 +: 8] <=
                         pl_rd_data;
@@ -688,7 +703,9 @@ module board_ctrl #(
                         set_rsp(8'h8D, 16'd5);
                     end else begin
                         idx <= idx + 1'b1; pl_rd_addr <= idx + 1'b1;
+                        pl_wait <= 1'b1;
                     end
+                  end
                 end
                 S_VEC_READ: begin
                     // idx = word index; pulse rd_en, wait 3 cycles

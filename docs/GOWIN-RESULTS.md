@@ -101,6 +101,40 @@ owed). Trial only, nothing programmed.
   calculation are candidates by construction) is unknown
   until the Gowin rerun measures it.
 
+## Stage 1 rerun (faster PnR, multiplier-pipelined) — timing FAIL, payload-address path
+
+- Stage 1 NTILE=8, faster PnR settings (place/route/clock
+  0/0/0), 50 MHz constraint unchanged, Tang Mega 138K device B
+  provisional. Fmax **42.705 MHz** (up from 36.592 MHz
+  pre-multiplier-pipeline), worst slack -3.416 ns, setup TNS
+  -95.314 ns over 89 violated endpoints, hold clean (worst
+  +0.140 ns). PnR 3m18s, peak 1,817 MB, bitstream
+  41,469,867 bytes, not programmed. PR1014 generic clock
+  routing warning remains.
+- Worst path: `u_ctrl/idx_2_s1/Q` ->
+  `u_proto/payload_mem.../ADB[3]`, data delay 23.450 ns — the
+  board controller's payload index (merged by synthesis with
+  `pl_rd_addr`) driving the host-protocol payload BRAM address
+  pins through the idx+1 adder/mux, combinationally. The
+  vector multiplier path is no longer worst.
+- Resources: logic 40,329 / 138,240 (30%), registers 12,069
+  (9%), CLS 37%, BSRAM 189 / 340 (56%), DSP 41 / 298 (14%).
+- Fix implemented: registered payload-read address stage in
+  `host_proto.v` (`pl_addr_pipe` drives the payload BRAM
+  address; the idx adder now only drives that register's D
+  input), with a one-cycle `pl_wait` per payload byte in
+  `board_ctrl.v` (header/PROMPT scan, LOAD_MODEL stream,
+  VEC_LOAD stream). Payload reads run at two cycles/byte —
+  the host link is UART-paced and LOAD chunks are <=512 B,
+  so this is not a throughput limit — and the wait cycle
+  holds address/data stable under `ld_ready` backpressure.
+  Frame format, byte order and protocol unchanged.
+- No 50 MHz closure claim: the constraint is not relaxed,
+  and the next-worst path is unknown until the Gowin rerun
+  measures it. Rerun after the F00 Gowin work to avoid PC
+  contention, closing all existing Gowin windows first
+  (16 GB PC; multiple ~1.8 GB instances exhaust it).
+
 ## Fixes implemented in slice/board-layer-vector (awaiting Gowin rerun)
 
 1. **Pipelined reduction** (`piranha_cluster.v`): REDUCE snapshots

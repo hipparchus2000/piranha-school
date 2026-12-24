@@ -65,7 +65,23 @@ module host_proto #(
     // same frame in the cycle it returns to idle
     assign frm_valid = frm_valid_r && !frm_ack;
     reg [7:0] payload_mem [0:MAX_PAYLOAD-1];
-    assign pl_rd_data = payload_mem[pl_rd_addr % MAX_PAYLOAD];
+    // Registered payload-read address stage. Gowin otherwise merges
+    // board_ctrl's pl_rd_addr with its idx counter and puts the
+    // idx+1 adder/mux combinationally on the payload BRAM address
+    // pins (42.705 MHz run: u_ctrl idx -> u_proto payload_mem ADB,
+    // 23.450 ns, worst path). This stage breaks that path: ADB is
+    // driven only by pl_addr_pipe. Cost: board_ctrl inserts one
+    // pl_wait cycle per payload byte (two cycles/byte; the host
+    // link is UART-paced and LOAD chunks are <=512 B, so this is
+    // not a throughput limit). Byte stream/protocol unchanged,
+    // and the wait cycle makes the stage safe under ld_ready
+    // backpressure (address/data simply hold).
+    reg [15:0] pl_addr_pipe;
+    always @(posedge clk) begin
+        if (rst) pl_addr_pipe <= 16'b0;
+        else     pl_addr_pipe <= pl_rd_addr;
+    end
+    assign pl_rd_data = payload_mem[pl_addr_pipe % MAX_PAYLOAD];
 
     // ---------------- parser ----------------
     localparam P_HUNT=3'd0, P_VER=3'd1, P_OP=3'd2, P_LENLO=3'd3,
