@@ -419,6 +419,27 @@ def vec_residual(xs, ys) -> list:
     return [_sat16(a + b) for a, b in zip(xs, ys)]
 
 
+# out_checksum fold (piranha_vector_unit.v fold_word): every written
+# A word (RoPE: lo^hi word) and every KV beat word folds in, in
+# order. The RTL pipelines the fold over three registered stages
+# (capture word -> low+high partial -> rotl5+partial; Gowin
+# mem_a DO -> out_checksum timing fix), one fold/cycle throughput,
+# but the arithmetic below is bit-identical to the combinational
+# fold. A successful op's done pulse is VEC_CKSUM_PIPE_LATENCY
+# cycles later than the combinational fold because S_DONE waits
+# for the pipeline to drain, so done still implies the checksum
+# is final.
+VEC_CKSUM_PIPE_LATENCY = 2
+
+
+def vec_out_checksum_update(checksum: int, word: int) -> int:
+    """One out_checksum fold of a 64-bit (LANES=4) scratch word."""
+    _check_range("checksum", checksum, 0, 0xFFFFFFFF)
+    _check_range("word", word, 0, (1 << 64) - 1)
+    rot = ((checksum << 5) | (checksum >> 27)) & 0xFFFFFFFF
+    return (rot + (word & 0xFFFFFFFF) + (word >> 32)) & 0xFFFFFFFF
+
+
 def kv_append_addr(base, layer, head, position, head_dim, kv_heads,
                    max_ctx) -> int:
     """Byte address of K/V row (layer, head, position): rows are

@@ -88,6 +88,7 @@ module tb_vector_unit;
             end
         end
     endtask
+    integer last_op_cycles;
     task run_op; input [3:0] o; input integer cnt;
         integer t;
         begin
@@ -96,7 +97,18 @@ module tb_vector_unit;
             t = 0;
             while (!done && t < 200000) begin @(posedge clk); t = t + 1; end
             check(done === 1'b1, "vec op done timeout");
+            last_op_cycles = t;
             @(negedge clk);
+        end
+    endtask
+    task expect_cksum; input [31:0] exp_v; input [511:0] name;
+        begin
+            if (out_checksum !== exp_v) begin
+                errors = errors + 1;
+                $display("FAIL: %0s checksum got=%h exp=%h",
+                         name, out_checksum, exp_v);
+            end else
+                $display("ok   %0s checksum = %h", name, out_checksum);
         end
     endtask
     task expect_a; input integer idx; input integer exp_v;
@@ -141,6 +153,36 @@ module tb_vector_unit;
             in_a[i] = 0; in_b[i] = 0; in_c[i] = 0; out_a[i] = 0;
         end
         repeat (5) @(negedge clk); rst = 0; repeat (3) @(negedge clk);
+
+        // ---- out_checksum fold exactness (golden
+        // vec_out_checksum_update, same sequence as
+        // test_vector.py): pipelined fold must be bit-identical
+        // and final by the done pulse (S_DONE drains the pipe).
+        // Residual n=8: two serial_word folds.
+        in_a[0]=32767; in_a[1]=-32768; in_a[2]=100; in_a[3]=-100;
+        in_a[4]=1000; in_a[5]=-2000; in_a[6]=3000; in_a[7]=-4000;
+        in_b[0]=1; in_b[1]=-1; in_b[2]=-200; in_b[3]=200;
+        in_b[4]=500; in_b[5]=-700; in_b[6]=900; in_b[7]=-1100;
+        load_bank(0,0,8); load_bank(1,1,8);
+        run_op(4'd5, 8);
+        expect_cksum(32'hee380888, "cksum residual n=8");
+        // 16 = 14 pre-pipeline + 2 checksum-drain cycles
+        // (golden VEC_CKSUM_PIPE_LATENCY)
+        check(last_op_cycles == 16, "residual n=8 cycles 14+2 drain");
+        // RoPE n=8: one lo^hi fold.
+        in_a[0]=1024; in_a[1]=2048; in_a[2]=-1024; in_a[3]=512;
+        in_a[4]=0; in_a[5]=1024; in_a[6]=-2048; in_a[7]=256;
+        in_b[0]=1024; in_b[1]=899; in_b[2]=553; in_b[3]=72;
+        in_c[0]=0; in_c[1]=491; in_c[2]=862; in_c[3]=1021;
+        load_bank(0,0,8); load_bank(1,1,4); load_bank(2,2,4);
+        run_op(4'd2, 8);
+        expect_cksum(32'hc67811e0, "cksum rope n=8");
+        // KV append n=6: two masked beat folds.
+        for (i=0;i<8;i=i+1) in_a[i]=100+i;
+        load_bank(0,0,8);
+        kv_base=64'h100000; kv_layer=2; kv_head=1; kv_position=5;
+        run_op(4'd3, 6);
+        expect_cksum(32'hfa309cc1, "cksum kv n=6");
 
         // ---- directed RMSNorm n=4 (golden vec_rmsnorm) ----
         in_a[0]=1024; in_a[1]=-1024; in_a[2]=2048; in_a[3]=0;

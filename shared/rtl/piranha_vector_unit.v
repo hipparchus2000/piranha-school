@@ -38,6 +38,23 @@
 // !busy; read data is valid three cycles after scr_rd_en. A start
 // with a bad op/shape/range pulses done with err_sticky/err_code
 // (1 op, 2 n, 3 rope shape, 4 kv range) and writes nothing.
+//
+// out_checksum fold is pipelined (Gowin stage-1 faster-PnR worst
+// path was mem_a DO -> out_checksum, 31.907 ns / 27 logic levels:
+// BRAM out -> result/mask mux -> two serial 32-bit adds). The fold
+// recurrence itself is unchanged and bit-identical,
+//   out_checksum <= rotl5(out_checksum) + w[31:0] + w[63:32],
+// but it is split over three registered stages, one 32-bit add
+// per stage at most: (1) capture the fold word, (2) partial =
+// w[31:0] + w[63:32], (3) out_checksum = rotl5(out_checksum) +
+// partial. Throughput is still one fold/cycle (stage 3 is the
+// only recurrence step, so back-to-back folds stay in order);
+// checksum latency per fold is +2 cycles vs the combinational
+// fold. S_DONE holds busy until the pipeline drains, so done
+// still means out_checksum is final; a successful op's done
+// pulse is therefore 2 cycles later than before this pipeline.
+// Golden mirror: golden.py vec_out_checksum_update /
+// VEC_CKSUM_PIPE_LATENCY.
 `timescale 1ns/1ps
 module piranha_vector_unit #(
     parameter LANES = 4,
@@ -289,10 +306,23 @@ module piranha_vector_unit #(
         ((pass == P_SUMSQ && lane_valid) ? mul_prod[63:0] :
          (pass == P_EXP_SUM && lane_valid) ? {47'b0, val_r} : 64'b0);
     wire [31:0] cksum_rot = {out_checksum[26:0], out_checksum[31:27]};
+    // checksum pipeline registers (see header): stage 1 word
+    // capture, stage 2 low+high partial, stage 3 rotate+add into
+    // out_checksum. Advanced at the top of the FSM always block;
+    // fold_word (called later in the same block) overrides the
+    // stage-1 valid clear, so a fold is accepted every cycle.
+    reg [LANES*16-1:0] cksum_word_r;
+    reg                cksum_word_valid;
+    reg [31:0]         cksum_partial_r;
+    reg                cksum_partial_valid;
+    wire cksum_busy = cksum_word_valid | cksum_partial_valid;
 
     task fold_word;
         input [LANES*16-1:0] w;
-        begin out_checksum <= cksum_rot + w[31:0] + w[63:32]; end
+        begin
+            cksum_word_r <= w;
+            cksum_word_valid <= 1'b1;
+        end
     endtask
     task start_div;
         input [39:0] dividend;
@@ -352,9 +382,20 @@ module piranha_vector_unit #(
             rope_lo <= {LANES*16{1'b0}}; rope_cos <= {LANES*16{1'b0}};
             rope_sin <= {LANES*16{1'b0}};
             work_word <= {LANES*16{1'b0}}; work_hi <= {LANES*16{1'b0}};
+            cksum_word_r <= {LANES*16{1'b0}}; cksum_word_valid <= 1'b0;
+            cksum_partial_r <= 32'b0; cksum_partial_valid <= 1'b0;
         end else begin
             done <= 1'b0;
             fsm_wr_en <= 1'b0;
+            // checksum pipeline advance (fold_word below may set
+            // cksum_word_valid again this cycle: last write wins)
+            cksum_partial_valid <= cksum_word_valid;
+            if (cksum_word_valid)
+                cksum_partial_r <= cksum_word_r[31:0] +
+                                   cksum_word_r[63:32];
+            if (cksum_partial_valid)
+                out_checksum <= cksum_rot + cksum_partial_r;
+            cksum_word_valid <= 1'b0;
             case (state)
                 S_IDLE: begin
                     busy <= 1'b0;
@@ -611,9 +652,14 @@ module piranha_vector_unit #(
                     end else sqrt_bit <= sqrt_bit - 5'd1;
                 end
                 S_DONE: begin
-                    busy <= 1'b0; done <= 1'b1;
-                    op_count <= op_count + 16'd1;
-                    state <= S_IDLE;
+                    // hold busy/done until the checksum pipeline
+                    // drains (+2 cycles vs the combinational
+                    // fold), so done implies out_checksum final
+                    if (!cksum_busy) begin
+                        busy <= 1'b0; done <= 1'b1;
+                        op_count <= op_count + 16'd1;
+                        state <= S_IDLE;
+                    end
                 end
                 default: state <= S_IDLE;
             endcase

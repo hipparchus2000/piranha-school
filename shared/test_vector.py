@@ -50,6 +50,47 @@ class TestDirected(unittest.TestCase):
         self.assertEqual(g.vec_residual([32767, -32768], [1, -1]),
                          [32767, -32768])
 
+    def test_out_checksum_fold(self):
+        # Same directed sequence as tb/tb_vector_unit.v from reset:
+        # residual n=8 (2 word folds) -> RoPE n=8 (lo^hi fold) ->
+        # KV n=6 (2 masked beat folds). Pipelined RTL fold must be
+        # bit-identical; done waits VEC_CKSUM_PIPE_LATENCY cycles
+        # for the pipeline to drain.
+        self.assertEqual(g.VEC_CKSUM_PIPE_LATENCY, 2)
+
+        def pack(xs):
+            w = 0
+            for i, x in enumerate(xs):
+                w |= (x & 0xFFFF) << (16 * i)
+            return w
+
+        ck = 0
+        res = g.vec_residual(
+            [32767, -32768, 100, -100, 1000, -2000, 3000, -4000],
+            [1, -1, -200, 200, 500, -700, 900, -1100])
+        self.assertEqual(res, [32767, -32768, -100, 100,
+                               1500, -2700, 3900, -5100])
+        for i in (0, 4):
+            ck = g.vec_out_checksum_update(ck, pack(res[i:i + 4]))
+        self.assertEqual(ck, 0xEE380888)
+        rope = g.vec_rope([1024, 2048, -1024, 512, 0, 1024, -2048, 256],
+                          [1024, 899, 553, 72], [0, 491, 862, 1021])
+        ck = g.vec_out_checksum_update(ck, pack(rope[:4]) ^ pack(rope[4:]))
+        self.assertEqual(ck, 0xC67811E0)
+        for word in (pack([100, 101, 102, 103]), pack([104, 105, 0, 0])):
+            ck = g.vec_out_checksum_update(ck, word)
+        self.assertEqual(ck, 0xFA309CC1)
+        # boundaries: rotl5 wrap and 32-bit overflow of both adds
+        self.assertEqual(g.vec_out_checksum_update(0xF8000000, 0),
+                         0x0000001F)
+        self.assertEqual(
+            g.vec_out_checksum_update(0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF),
+            0xFFFFFFFD)
+        self.assertEqual(g.vec_out_checksum_update(0, 0), 0)
+        for bad in ((-1, 0), (1 << 32, 0), (0, -1), (0, 1 << 64)):
+            with self.assertRaises(ValueError):
+                g.vec_out_checksum_update(*bad)
+
     def test_kv_addr(self):
         self.assertEqual(
             g.kv_append_addr(0x100000, 2, 1, 5, 64, 2, 128), 0x114280)

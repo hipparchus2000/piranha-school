@@ -40,6 +40,34 @@ owed). Trial only, nothing programmed.
   batch-1 same-accumulator hazard, batch-2 tags, FP8-weight mode.
 - Next-worst path unknown until timing-driven rerun (below).
 
+## Stage 1 rerun (faster PnR, MAC-pipelined) — timing FAIL, vector checksum path
+
+- Faster PnR settings (place/route/clock 0/0/0), 50 MHz
+  constraint unchanged, Tang Mega 138K device B provisional.
+  Fmax 31.285 MHz (up from 13.905 MHz pre-MAC-pipeline), setup
+  violated 375 endpoints, TNS -2018.586 ns, worst slack
+  -11.964 ns, data delay 31.907 ns, 27 logic levels. Worst
+  path: `u_board/u_vec/...mem_a.../DO[15]` ->
+  `u_board/u_vec/out_checksum_31_s1/D` — the vector-unit
+  checksum fold (BRAM out -> result/mask mux -> two serial
+  32-bit adds). The MAC path is no longer worst.
+- Resources: logic 40,394 / 138,240 (30%), registers 11,969,
+  BSRAM 189 / 340 (56%), DSP 41 / 298.
+- Fix implemented: 3-stage pipelined checksum fold in
+  `piranha_vector_unit.v` (capture fold word -> low+high
+  32-bit partial -> rotl5+partial into `out_checksum`), one
+  32-bit add per stage at most, one fold/cycle throughput.
+  Recurrence/arithmetic bit-identical (golden
+  `vec_out_checksum_update`, exact directed checks in
+  `tb_vector_unit.v`); checksum latency +2 cycles per fold
+  and a successful op's `done` pulse +2 cycles (`S_DONE`
+  drains the pipeline, so done still implies `out_checksum`
+  final; golden `VEC_CKSUM_PIPE_LATENCY = 2`). Protocol
+  otherwise unchanged.
+- No 50 MHz closure claim: the 50 MHz constraint is not
+  relaxed, and the next-worst path is unknown until the
+  Gowin rerun measures it.
+
 ## Fixes implemented in slice/board-layer-vector (awaiting Gowin rerun)
 
 1. **Pipelined reduction** (`piranha_cluster.v`): REDUCE snapshots
@@ -93,7 +121,7 @@ Rerun stage 1 NTILE=8 (then ladder) on PC; pass = Fmax >= 50 MHz,
 setup/hold clean, exact 8 pins. Capture next-worst path, logic/
 FF/BSRAM/DSP/PLL, PR1014 presence, clock_route_order used.
 
-### Timing-driven rerun pack (MAC-pipelined)
+### Timing-driven rerun pack (MAC- and checksum-pipelined)
 
 Do NOT use the faster PnR settings for the verdict run; they were
 for turnaround only. Timing-driven = build.tcl defaults

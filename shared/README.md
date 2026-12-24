@@ -31,8 +31,11 @@ variant directories instead of growing flags here.
 - `rtl/piranha_vector_unit.v` (+ generated `piranha_vec_lut.v`) —
   Q6.10 fixed-point vector unit, 4 lanes, A/B/C scratch:
   RMSNorm, RoPE, softmax, SiLU/SwiGLU, residual, KV-append
-  addressing. Board descriptor mux starts it on OP_VEC and holds
-  completion until it finishes.
+  addressing. `out_checksum` fold is a 3-stage pipeline (word
+  capture -> low+high partial -> rotl5+partial; bit-identical
+  recurrence, done +2 cycles while it drains, golden
+  `vec_out_checksum_update`). Board descriptor mux starts it on
+  OP_VEC and holds completion until it finishes.
 - `golden.py` / `test_golden.py` / `test_vector.py` — host golden
   model mirroring RTL arithmetic (incl. bit-exact `vec_*`) and
   cycle counts; boundary + seeded-random tolerance tests.
