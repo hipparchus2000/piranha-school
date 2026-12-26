@@ -1,3 +1,5 @@
+> **Canonical home: [BareMetalMind](https://github.com/hipparchus2000/BareMetalMind)** — this PoC now lives there under that name; this copy is kept as a pointer.
+
 # PoC: LLM inference board with no CPU and no OS
 
 Jeff, 26 Dec 2026. Proof of concept, **simulation only — nothing
