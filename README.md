@@ -1,4 +1,4 @@
-# Piranha-school
+# Piranha
 
 **Support LenaOS Team:** [Ko-fi — one-off £1](https://ko-fi.com/lenaosteam) · [Patreon — £5, £15 or £100 a month](https://www.patreon.com/c/LenaOSTeam)
 
@@ -112,12 +112,12 @@ gowin left when the board arrives"). Full account:
   revision ID, DDR3 IP generation/binding + bandwidth
   measurement, SD CS pin confirmation, physical bring-up.
   Exact blockers in PRE-GOWIN-STATUS.
-- Repo: https://github.com/hipparchus2000/piranha-school
+- Repo: https://github.com/hipparchus2000/piranha
 
 ## Licence
 
 Software and documentation are MIT licensed (`LICENSES/MIT.txt`).
 RTL and hardware design source are licensed under CERN-OHL-P v2
 (`LICENSES/CERN-OHL-P-2.0.txt`). See `LICENSE` for the exact split.
-The Piranha / Piranha-school name and any logos are not licensed;
+The Piranha name and any logos are not licensed;
 no trademark rights are granted and no endorsement is implied.
