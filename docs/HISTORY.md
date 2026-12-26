@@ -34,6 +34,7 @@ What changed and why:
   coherence, deterministic reductions, Qwen-class local target,
   Tang Nano → Mega FPGA path, F00 heritage as cluster controller.
 
-The name stays. Piranha-school: many small mouths, one big bite —
-provided each mouth has teeth (the MAC array) and the river
-(bandwidth, or batch) can feed them.
+26 Dec 2026: display name and repo shortened to **Piranha**
+(github.com/hipparchus2000/piranha; old piranha-school URL redirects).
+Many small mouths, one big bite — provided each mouth has teeth
+(the MAC array) and the river (bandwidth, or batch) can feed them.
